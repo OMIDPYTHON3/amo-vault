@@ -1,0 +1,52 @@
+[package]
+name = "amo-vault"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Self-hosted encrypted media management and streaming platform"
+license = "AGPL-3.0-or-later"
+default-run = "amo-vault"
+
+[lib]
+name = "amo_vault"
+path = "src/lib.rs"
+
+[[bin]]
+name = "amo-vault"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio", "tower-log"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "signal", "time", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower-http = { version = "0.6", features = ["fs"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+libsodium-sys = "0.2"
+zeroize = "1.8"
+bytes = "1"
+futures-util = "0.3"
+async-stream = "0.3"
+base64 = "0.22"
+hex = "0.4"
+mime_guess = "2"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+# Keep incremental dev builds lean on low-memory ARM64 machines.
+debug = 1

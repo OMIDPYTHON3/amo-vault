@@ -1,0 +1,10 @@
+# Local development toolchain and scratch artifacts (never commit)
+.tools/
+.tmp/
+web/node_modules/
+web/dist/
+target/
+data/
+*.log
+.env
+.DS_Store
