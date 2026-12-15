@@ -19,6 +19,7 @@ Raspberry Pi 4 hardware.
 | `npm test` (Vitest) | **43 passed** |
 | `npm run build` | success (CSS 81.38 kB, JS 1,059.60 kB) |
 | Live instance on `0.0.0.0:8080` | health, SPA, scan, encrypt, decrypt, range stream, verify all checked |
+| FFmpeg paths (real binaries) | probe, poster, preview frame, subtitle→VTT, transcode all executed |
 
 ## Phase 0 — Environment & Setup
 - [x] Inspect hardware, OS, RAM, disk, available tools
@@ -64,13 +65,17 @@ Raspberry Pi 4 hardware.
 - [x] In-place functional tests: round trip, ranges, integrity, crash recovery, path safety, scan, upload, tampered-root revalidation (executed)
 
 ## Phase 5 — Media Processing
-- [~] FFprobe metadata through the bounded plaintext loopback (code + parser tests executed)
-- [~] Encrypted thumbnails and previews (code paths present, unit-tested parser)
-- [~] Subtitle listing, SRT→WebVTT conversion (unit-tested), embedded track extraction
-- [~] Optional on-demand transcoding with fallback (code + UI present)
-- **Not verified end to end: FFmpeg/FFprobe are not installed in this environment.**
-  Probe, thumbnail, subtitle extraction and transcode have not been executed against a
-  real binary. The UI correctly reports them as unavailable.
+- [x] FFprobe metadata through the bounded plaintext loopback
+- [x] Encrypted thumbnails (video poster, image thumb) and on-demand preview frames
+- [x] Subtitle listing, SRT→WebVTT conversion, embedded track extraction (mkv/srt, mp4/mov_text)
+- [x] Optional on-demand transcoding with fallback
+- **Executed against real binaries** with locally staged ARM64 FFmpeg 7.0.2 and FFprobe
+  (in gitignored `.tools/ffmpeg/bin`, selected via `AMO_VAULT_FFMPEG`/`AMO_VAULT_FFPROBE`;
+  no host install). Observed on the live instance: a 640×360 H.264/AAC clip probed as
+  `640x360 / 8000 ms`; a stored JPEG poster served as `image/jpeg` (640×360); a preview
+  frame at `t=4` returned a JPEG; embedded `subrip` and `mov_text` tracks listed and
+  converted to a valid `WEBVTT` body; `/transcode` refused with 409 while disabled, then
+  returned a real 492 KB H.264/AAC MP4 once enabled.
 
 ## Phase 6 — Frontend
 - [x] React 18 + TS strict + Vite 5 + Tailwind 3 + shadcn-style primitives + Lucide
@@ -94,9 +99,11 @@ Raspberry Pi 4 hardware.
 
 ## Known Limitations (honest)
 
-- **FFmpeg features unverified.** No `ffmpeg`/`ffprobe` binary is available in this
-  environment, so probe, thumbnails, previews, subtitle extraction and transcoding have
-  not been run against real media. Everything else is verified.
+- **FFmpeg must be installed by you.** The media paths (probe, thumbnails, previews,
+  subtitles, transcode) were verified here with a locally staged static ARM64 build, but
+  the shipped deployment scripts expect a system package (`apt install ffmpeg`) or the
+  `ffmpeg_path`/`ffprobe_path` settings. Without a binary the server reports the tools as
+  unavailable and the UI disables those actions instead of failing silently.
 - **ARM64 native only.** All tests ran on aarch64 Ubuntu 24.04 (7 vCPU, ~7 GiB RAM).
   Raspberry Pi 4 performance and thermal behaviour are unmeasured.
 - **Metadata is not hidden.** File sizes, mtimes, inode numbers, the folder graph, and
