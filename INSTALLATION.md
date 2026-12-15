@@ -92,8 +92,11 @@ sudo systemctl restart amo-vault
 Then add it in the UI: **Libraries → Add library → path**. Adding a library is
 read-only and requires an explicit confirmation checkbox; scanning never modifies media.
 
-> Nested libraries are rejected, as are symlinked roots, `/`, and paths inside the data
-> directory. Use real directory paths.
+> Nested libraries are rejected, as are symlinked roots, `/`, paths inside the data
+> directory, and system directories (`/etc`, `/usr`, `/proc`, `/dev`, `/boot`, `/var/lib`,
+> …). Use real directory paths under `/srv`, `/mnt`, `/media` or `/home`. The root is
+> re-validated on every scan, upload and conversion, so a stale or edited database row
+> cannot redirect a rewrite into a system directory.
 
 Supported filesystems for in-place conversion: ext2/3/4, XFS, Btrfs, F2FS, tmpfs,
 overlayfs, ZFS. Others are refused with HTTP 409 rather than risking a failed rewrite.

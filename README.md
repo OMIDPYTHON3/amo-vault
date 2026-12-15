@@ -112,9 +112,10 @@ cd web && npm test              # frontend tests
 The in-place suite (`tests/inplace_functional.rs`) covers byte-identical
 encrypt→decrypt round trips (empty, 1 byte, exact chunk, multi-chunk), random-access
 ranges, tamper/truncate/reorder detection, simulated crash + recovery for both
-directions, path traversal and symlink escape, scan idempotency, and a full
-upload → finalize → range-stream cycle. It only ever operates on disposable temp
-directories.
+directions, path traversal and symlink escape, rejection of system directories,
+re-validation of a tampered database row before scan/upload/conversion, scan
+idempotency, and a full upload → finalize → range-stream cycle. It only ever operates
+on disposable temp directories.
 
 ## Status
 

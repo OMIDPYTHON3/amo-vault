@@ -12,7 +12,7 @@ Raspberry Pi 4 hardware.
 |---|---|
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 8 in-place = **33 passed** |
+| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 9 in-place = **34 passed** |
 | `cargo build --release` | success |
 | `npx tsc --noEmit` | clean (strict, `noUncheckedIndexedAccess`) |
 | `npx eslint . --ext .ts,.tsx --max-warnings 0` | clean |
@@ -61,7 +61,7 @@ Raspberry Pi 4 hardware.
 - [x] Per-file state machine surfaced to the UI (`plaintext`/`encrypting`/`encrypted`/`decrypting`)
 - [x] Physical rename/move/delete for library files with containment checks
 - [x] Upload directly into a library with atomic no-replace finalize
-- [x] In-place functional tests: round trip, ranges, integrity, crash recovery, path safety, scan, upload (executed)
+- [x] In-place functional tests: round trip, ranges, integrity, crash recovery, path safety, scan, upload, tampered-root revalidation (executed)
 
 ## Phase 5 — Media Processing
 - [~] FFprobe metadata through the bounded plaintext loopback (code + parser tests executed)
