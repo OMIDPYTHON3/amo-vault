@@ -175,6 +175,35 @@ decrypts with the old reader and writes blobs with the new writer. Version 1 fil
 declare their own `chunk_size`, so changing the configured upload chunk size only affects
 new uploads and never invalidates existing blobs.
 
+## 1.8 In-Place Containers
+
+The same v1 container is used both for app-managed blobs (`blobs/<aa>/<bb>/<id>.amov`)
+and for in-place encrypted library files, which keep their original path and name.
+
+In-place conversion produces the container by rewriting the existing file from the inside
+out, using the journal described in `ARCHITECTURE.md` §4a:
+
+- **Encrypt** walks chunk indices from the last down to the first. The header is written
+  only after every chunk is sealed and fsync'd, so a partially converted file has no valid
+  header and fails closed.
+- **Decrypt** walks from index 0 upward and destroys the header first, so an interrupted
+  decryption also fails closed rather than exposing a mix of ciphertext and plaintext as
+  if it were valid.
+- The **nonce base** of an existing container is reused when decrypting (it is bound into
+  every chunk's AAD). Generating a fresh one would make the resulting file fail
+  authentication, and recovery after a crash cannot re-read the header because chunk 0 may
+  already have been overwritten — so the base is captured in the journal at the start.
+- **Before** a group of chunks is overwritten, its current bytes are copied to a durable
+  scratch file and the journal row recording that group's bounds is fsync'd. Recovery
+  replays that group from the scratch copy. The original file is therefore never the only
+  copy of any chunk that has not yet been safely transformed.
+- The committed metadata (`size_bytes`, `chunk_size`, `encrypted_size`,
+  `encryption_state`) is written only after the resulting container is re-read and its
+  length, header and a chunk authentication check pass.
+
+Container length is exact: `HEADER_LEN + plaintext_len + total_chunks * TAG_LEN`. A file of
+any other length is rejected at open time as truncated or malformed.
+
 ## 2. Threat Model Notes
 
 - The format provides confidentiality and integrity of file contents and filenames at rest,

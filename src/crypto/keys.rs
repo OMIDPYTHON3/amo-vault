@@ -10,8 +10,9 @@ use base64::Engine as _;
 use zeroize::Zeroizing;
 
 use super::{
-    aead_open, aead_seal, argon2id, constant_time_eq, derive_subkey, ensure_init, open_with_embedded_nonce,
-    random_array, random_bytes, seal_with_random_nonce, CryptoError, KEY_LEN, NONCE_LEN, SALT_LEN, TAG_LEN,
+    aead_open, aead_seal, argon2id, constant_time_eq, derive_subkey, ensure_init,
+    open_with_embedded_nonce, random_array, random_bytes, seal_with_random_nonce, CryptoError,
+    KEY_LEN, NONCE_LEN, SALT_LEN, TAG_LEN,
 };
 
 /// Argon2id parameters (opslimit, memlimit bytes) tuned for interactive login
@@ -44,11 +45,16 @@ const AAD_NAME_PREFIX: &str = "amo-vault:name:v1:";
 const AAD_THUMB_PREFIX: &str = "amo-vault:thumb:v1:";
 const AAD_KEY_CHECK: &str = "amo-vault:key-check:v1";
 const NAME_KEY_DOMAIN: &[u8] = b"amo-vault:name-key:v1";
+const PATH_INDEX_KEY_DOMAIN: &[u8] = b"amo-vault:path-index-key:v1";
 const NAME_FORMAT_VERSION: u8 = 1;
 const RECOVERY_PREFIX: &str = "AMOV1";
 
 /// Validate and derive a 32-byte KEK from password bytes + salt.
-pub fn derive_kek(password: &[u8], salt: &[u8; SALT_LEN], params: KdfParams) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
+pub fn derive_kek(
+    password: &[u8],
+    salt: &[u8; SALT_LEN],
+    params: KdfParams,
+) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
     if password.is_empty() {
         return Err(CryptoError::Kdf("empty secret".into()));
     }
@@ -78,12 +84,16 @@ pub fn unwrap_master_key(
     slot: &str,
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
     if wrapped.len() != NONCE_LEN + KEY_LEN + TAG_LEN {
-        return Err(CryptoError::InvalidLength("wrapped master key has invalid length"));
+        return Err(CryptoError::InvalidLength(
+            "wrapped master key has invalid length",
+        ));
     }
     let aad = format!("{AAD_MASTER_WRAP_PREFIX}{slot}");
     let plain = open_with_embedded_nonce(kek, aad.as_bytes(), wrapped)?;
     if plain.len() != KEY_LEN {
-        return Err(CryptoError::InvalidLength("unwrapped master key has invalid length"));
+        return Err(CryptoError::InvalidLength(
+            "unwrapped master key has invalid length",
+        ));
     }
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
     out.copy_from_slice(&plain);
@@ -117,12 +127,16 @@ pub fn unwrap_dek(
     wrapped: &[u8],
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
     if wrapped.len() != NONCE_LEN + KEY_LEN + TAG_LEN {
-        return Err(CryptoError::InvalidLength("wrapped file key has invalid length"));
+        return Err(CryptoError::InvalidLength(
+            "wrapped file key has invalid length",
+        ));
     }
     let aad = format!("{AAD_DEK_WRAP_PREFIX}{file_id}");
     let plain = open_with_embedded_nonce(master_key, aad.as_bytes(), wrapped)?;
     if plain.len() != KEY_LEN {
-        return Err(CryptoError::InvalidLength("unwrapped file key has invalid length"));
+        return Err(CryptoError::InvalidLength(
+            "unwrapped file key has invalid length",
+        ));
     }
     let mut out = Zeroizing::new([0u8; KEY_LEN]);
     out.copy_from_slice(&plain);
@@ -181,7 +195,9 @@ pub fn decrypt_name(
         return Err(CryptoError::InvalidLength("encrypted name too short"));
     }
     if encrypted[0] != NAME_FORMAT_VERSION {
-        return Err(CryptoError::InvalidFormat("unsupported encrypted name version"));
+        return Err(CryptoError::InvalidFormat(
+            "unsupported encrypted name version",
+        ));
     }
     let nonce: &[u8; NONCE_LEN] = encrypted[1..1 + NONCE_LEN]
         .try_into()
@@ -189,7 +205,48 @@ pub fn decrypt_name(
     let key = name_key(master_key)?;
     let aad = name_aad(kind, row_id);
     let plain = aead_open(&key, nonce, aad.as_bytes(), &encrypted[1 + NONCE_LEN..])?;
-    String::from_utf8(plain.to_vec()).map_err(|_| CryptoError::InvalidFormat("name is not valid UTF-8"))
+    String::from_utf8(plain.to_vec())
+        .map_err(|_| CryptoError::InvalidFormat("name is not valid UTF-8"))
+}
+
+/// Derive the key used for deterministic encrypted path index hashes. This is
+/// separate from the name encryption key so hashes cannot be used as a
+/// decryption oracle against stored path ciphertexts.
+pub fn path_index_key(master_key: &[u8; KEY_LEN]) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
+    derive_subkey(master_key, PATH_INDEX_KEY_DOMAIN)
+}
+
+/// Keyed hash of a purpose-tagged filesystem path for indexed lookup without
+/// storing the plaintext path in the database.
+pub fn hash_bound_path(
+    master_key: &[u8; KEY_LEN],
+    kind: &str,
+    path: &str,
+) -> Result<Vec<u8>, CryptoError> {
+    let key = path_index_key(master_key)?;
+    let input = format!("{kind}:{path}");
+    Ok(super::keyed_hash_32(&key, input.as_bytes()))
+}
+
+/// Encrypt a small bound metadata value (library name, physical path, journal
+/// source path). Uses the same AEAD construction as logical names with a
+/// distinct `kind` prefix and row-ID associated data.
+pub fn encrypt_bound_value(
+    master_key: &[u8; KEY_LEN],
+    kind: &str,
+    row_id: &str,
+    value: &str,
+) -> Result<Vec<u8>, CryptoError> {
+    encrypt_name(master_key, kind, row_id, value)
+}
+
+pub fn decrypt_bound_value(
+    master_key: &[u8; KEY_LEN],
+    kind: &str,
+    row_id: &str,
+    encrypted: &[u8],
+) -> Result<String, CryptoError> {
+    decrypt_name(master_key, kind, row_id, encrypted)
 }
 
 /// Encrypt a small derived asset (thumbnail) under the file DEK.
@@ -223,7 +280,8 @@ pub fn generate_recovery_key() -> Result<Zeroizing<String>, CryptoError> {
 
 fn format_recovery_key(raw: &[u8; KEY_LEN]) -> String {
     let encoded = STANDARD_NO_PAD.encode(raw);
-    let mut out = String::with_capacity(RECOVERY_PREFIX.len() + 1 + encoded.len() + encoded.len() / 4);
+    let mut out =
+        String::with_capacity(RECOVERY_PREFIX.len() + 1 + encoded.len() + encoded.len() / 4);
     out.push_str(RECOVERY_PREFIX);
     out.push('-');
     for (i, ch) in encoded.chars().enumerate() {
@@ -244,7 +302,9 @@ pub fn parse_recovery_key(input: &str) -> Result<Zeroizing<[u8; KEY_LEN]>, Crypt
     } else if let Some(rest) = compact.strip_prefix("AMOV1") {
         rest
     } else {
-        return Err(CryptoError::InvalidFormat("recovery key must start with AMOV1"));
+        return Err(CryptoError::InvalidFormat(
+            "recovery key must start with AMOV1",
+        ));
     };
     let body: String = without_prefix.chars().filter(|c| *c != '-').collect();
     let decoded = STANDARD_NO_PAD

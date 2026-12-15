@@ -21,7 +21,9 @@ pub fn validate_password(password: &SecretString) -> Result<(), AppError> {
         return Err(AppError::BadRequest("Password is too long.".into()));
     }
     if s.contains('\0') {
-        return Err(AppError::BadRequest("Password contains invalid characters.".into()));
+        return Err(AppError::BadRequest(
+            "Password contains invalid characters.".into(),
+        ));
     }
     Ok(())
 }
@@ -34,19 +36,27 @@ pub fn validate_name(name: &str) -> Result<(), AppError> {
         return Err(AppError::BadRequest("Name cannot be empty.".into()));
     }
     if name.len() > MAX_NAME_BYTES {
-        return Err(AppError::BadRequest("Name is too long (maximum 255 bytes).".into()));
+        return Err(AppError::BadRequest(
+            "Name is too long (maximum 255 bytes).".into(),
+        ));
     }
     if name == "." || name == ".." {
         return Err(AppError::BadRequest("Invalid name.".into()));
     }
     if name.chars().any(|c| c.is_control()) {
-        return Err(AppError::BadRequest("Name cannot contain control characters.".into()));
+        return Err(AppError::BadRequest(
+            "Name cannot contain control characters.".into(),
+        ));
     }
     if name.contains('/') || name.contains('\\') {
-        return Err(AppError::BadRequest("Name cannot contain path separators.".into()));
+        return Err(AppError::BadRequest(
+            "Name cannot contain path separators.".into(),
+        ));
     }
     if name.contains('\0') {
-        return Err(AppError::BadRequest("Name contains invalid characters.".into()));
+        return Err(AppError::BadRequest(
+            "Name contains invalid characters.".into(),
+        ));
     }
     Ok(())
 }
@@ -93,7 +103,9 @@ pub fn detect_type_from_name(name: &str) -> (String, &'static str) {
     if ext == "vtt" {
         return ("text/vtt".into(), "subtitle");
     }
-    let guessed = mime_guess::from_ext(&ext).first_raw().unwrap_or("application/octet-stream");
+    let guessed = mime_guess::from_ext(&ext)
+        .first_raw()
+        .unwrap_or("application/octet-stream");
     let mime = guessed.to_string();
     let kind = if mime.starts_with("video/") {
         "video"
@@ -103,8 +115,6 @@ pub fn detect_type_from_name(name: &str) -> (String, &'static str) {
         // SVG can execute script; treat as generic other unless explicitly
         // needed. Images section covers raster media.
         "image"
-    } else if ext == "svg" {
-        "other"
     } else {
         "other"
     };
@@ -182,12 +192,24 @@ pub fn classify_library(
         "audio" => "music",
         "image" => "photos",
         "video" => {
-            let segments: Vec<String> = folder_names.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let segments: Vec<String> = folder_names
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
             let has_segment = |needles: &[&str]| {
-                segments.iter().any(|seg| needles.iter().any(|n| seg == n || seg.contains(n)))
+                segments
+                    .iter()
+                    .any(|seg| needles.iter().any(|n| seg == n || seg.contains(n)))
             };
             if parse_episode(file_name).is_some()
-                || has_segment(&["tv shows", "tv shows", "tv", "series", "shows", "television"])
+                || has_segment(&[
+                    "tv shows",
+                    "tv shows",
+                    "tv",
+                    "series",
+                    "shows",
+                    "television",
+                ])
             {
                 "tv"
             } else if has_segment(&["movies", "movie", "films", "film"]) {
@@ -222,6 +244,8 @@ pub struct MessageResponse {
 
 impl MessageResponse {
     pub fn new(msg: impl Into<String>) -> Self {
-        Self { message: msg.into() }
+        Self {
+            message: msg.into(),
+        }
     }
 }

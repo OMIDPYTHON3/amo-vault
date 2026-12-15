@@ -14,6 +14,9 @@
   technical media metadata (e.g., duration/codecs), and graph structure, but not contents,
   filenames, folder names, or encryption keys. An attacker able to modify files cannot
   forge, reorder, or truncate chunks without authentication failure.
+- External libraries are **read-only until you explicitly encrypt**. Adding a library and
+  scanning it never modifies media: no content writes, no renames, no timestamp changes.
+  Files are only rewritten by an explicit, confirmed in-place operation.
 - The application is intended to run as a dedicated unprivileged user behind a TLS
   terminating reverse proxy (or on a trusted local network). Transport encryption (HTTPS)
   is required to protect passwords, session cookies, and plaintext media in transit; the
@@ -27,6 +30,21 @@
   blob removes the file logically and unlinks it, but physical remnants are outside the
   software's control.
 - Size/timing metadata and the folder graph are not hidden.
+- **Physical filenames in external libraries are visible on disk.** In-place encryption
+  keeps each file at its original path so your media layout keeps working, which means the
+  *file name* (e.g. `Some Movie (2019).mkv`) remains readable by anyone who can list the
+  directory, even though the contents are encrypted. Library directories are normally only
+  readable by the service user and the machine's administrators. Enabling `encrypt_names`
+  on a library makes new uploads use opaque `amo_<id><ext>` names, but existing files are
+  not renamed automatically (renaming user media is a destructive, opt-in action).
+- **In-place conversion temporarily has both forms on disk.** During an operation, a
+  group of chunks exists as plaintext in the durable scratch copy in
+  `<library>/.amo-vault-tmp/` until the group commits. That directory is mode-restricted
+  and its files are removed as soon as the group is durable, but an attacker reading the
+  disk during an active conversion can observe that window. This is the price of never
+  destroying the only good copy.
+- **Library size and file count are inferable** from directory listings, independent of
+  the database.
 - The optional loopback FFmpeg input stream carries decrypted media over `127.0.0.1` to a
   child process during a media job, protected by a one-time random capability URL and job
   lifetime; no plaintext file is ever created on disk. Root/process-level attackers during

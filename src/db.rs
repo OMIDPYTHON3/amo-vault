@@ -12,8 +12,7 @@ use crate::error::AppError;
 use crate::util::unix_secs;
 
 pub async fn connect(data_dir: &Path) -> Result<SqlitePool, AppError> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|e| AppError::internal("create data dir", e))?;
+    std::fs::create_dir_all(data_dir).map_err(|e| AppError::internal("create data dir", e))?;
     let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
     let db_path = data_dir.join("amo-vault.db");
     let opts = SqliteConnectOptions::new()
@@ -67,12 +66,18 @@ pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<()
 
 pub async fn get_setting_u64(pool: &SqlitePool, key: &str, default: u64) -> Result<u64, AppError> {
     match get_setting(pool, key).await? {
-        Some(v) => v.parse::<u64>().map_err(|_| AppError::internal("parse setting", key)),
+        Some(v) => v
+            .parse::<u64>()
+            .map_err(|_| AppError::internal("parse setting", key)),
         None => Ok(default),
     }
 }
 
-pub async fn get_setting_bool(pool: &SqlitePool, key: &str, default: bool) -> Result<bool, AppError> {
+pub async fn get_setting_bool(
+    pool: &SqlitePool,
+    key: &str,
+    default: bool,
+) -> Result<bool, AppError> {
     match get_setting(pool, key).await? {
         Some(v) => match v.as_str() {
             "true" | "1" => Ok(true),

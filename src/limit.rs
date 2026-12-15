@@ -42,8 +42,10 @@ impl ResizableSemaphore {
         self.limit.store(limit, Ordering::Relaxed);
     }
 
-    pub async fn acquire(&self) -> Result<OwnedSemaphorePermit, ()> {
+    /// Wait for a permit. Returns `None` when the limiter was closed, which
+    /// only happens during shutdown.
+    pub async fn acquire(&self) -> Option<OwnedSemaphorePermit> {
         let sem = self.sem.read().unwrap_or_else(|e| e.into_inner()).clone();
-        sem.acquire_owned().await.map_err(|_| ())
+        sem.acquire_owned().await.ok()
     }
 }

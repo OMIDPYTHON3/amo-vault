@@ -7,7 +7,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -45,12 +45,20 @@ impl std::fmt::Display for EngineError {
             }
             EngineError::FileIdMismatch => write!(f, "blob file id does not match metadata"),
             EngineError::LengthMismatch { expected, actual } => {
-                write!(f, "blob length mismatch (expected {expected}, got {actual})")
+                write!(
+                    f,
+                    "blob length mismatch (expected {expected}, got {actual})"
+                )
             }
             EngineError::WriterFinished => write!(f, "writer already finished"),
-            EngineError::WriteBeyondDeclaredLength => write!(f, "write exceeds declared plaintext length"),
+            EngineError::WriteBeyondDeclaredLength => {
+                write!(f, "write exceeds declared plaintext length")
+            }
             EngineError::IncompleteWrite { expected, written } => {
-                write!(f, "incomplete plaintext write (expected {expected}, wrote {written})")
+                write!(
+                    f,
+                    "incomplete plaintext write (expected {expected}, wrote {written})"
+                )
             }
         }
     }
@@ -151,7 +159,11 @@ pub struct EncryptedWriter<W: Write> {
 }
 
 impl<W: Write> EncryptedWriter<W> {
-    pub fn new(mut writer: W, dek: &[u8; KEY_LEN], header: FileHeader) -> Result<Self, EngineError> {
+    pub fn new(
+        mut writer: W,
+        dek: &[u8; KEY_LEN],
+        header: FileHeader,
+    ) -> Result<Self, EngineError> {
         writer.write_all(&header.encode())?;
         Ok(Self {
             writer: Some(writer),
@@ -240,7 +252,10 @@ impl<W: Write> EncryptedWriter<W> {
 impl<W: Write> Write for EncryptedWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.finished {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "writer already finished"));
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "writer already finished",
+            ));
         }
         if buf.is_empty() {
             return Ok(0);
@@ -249,9 +264,14 @@ impl<W: Write> Write for EncryptedWriter<W> {
             .header
             .plaintext_len
             .checked_sub(self.written_total + self.chunk_buf.len() as u64)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "write exceeds declared length"))?;
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "write exceeds declared length")
+            })?;
         if remaining_total == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "write exceeds declared length"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "write exceeds declared length",
+            ));
         }
         let to_consume = (buf.len() as u64).min(remaining_total) as usize;
         let mut consumed = 0usize;
@@ -259,7 +279,8 @@ impl<W: Write> Write for EncryptedWriter<W> {
         while consumed < to_consume {
             let space = chunk_size - self.chunk_buf.len();
             let take = space.min(to_consume - consumed);
-            self.chunk_buf.extend_from_slice(&buf[consumed..consumed + take]);
+            self.chunk_buf
+                .extend_from_slice(&buf[consumed..consumed + take]);
             consumed += take;
             if self.chunk_buf.len() == chunk_size {
                 self.flush_full_chunk().map_err(io::Error::other)?;
@@ -305,7 +326,10 @@ impl EncryptedReader {
         expected_file_id: Option<&[u8; 16]>,
         cache: Option<Arc<std::sync::Mutex<ChunkCache>>>,
     ) -> Result<Self, EngineError> {
-        let file = File::open(path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
         Self::from_file(Arc::new(file), dek, expected_file_id, cache)
     }
 
@@ -389,7 +413,9 @@ impl EncryptedReader {
     /// chunk-by-chunk iteration.
     pub fn read_range(&self, start: u64, len: u64) -> Result<Zeroizing<Vec<u8>>, EngineError> {
         let total = self.header.plaintext_len;
-        let end = start.checked_add(len).ok_or(EngineError::InvalidRange { start, len, total })?;
+        let end = start
+            .checked_add(len)
+            .ok_or(EngineError::InvalidRange { start, len, total })?;
         if end > total {
             return Err(EngineError::InvalidRange { start, len, total });
         }
@@ -434,10 +460,12 @@ fn read_exact_at_checked(file: &File, buf: &mut [u8], offset: u64) -> Result<(),
     let total = buf.len();
     let mut done = 0usize;
     while done < total {
-        let pos = offset.checked_add(done as u64).ok_or(EngineError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "offset overflow",
-        )))?;
+        let pos = offset
+            .checked_add(done as u64)
+            .ok_or(EngineError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset overflow",
+            )))?;
         match file.read_at(&mut buf[done..], pos) {
             Ok(0) => {
                 return Err(EngineError::Io(io::Error::new(
@@ -494,5 +522,3 @@ pub fn write_all_at(file: &File, data: &[u8], offset: u64) -> io::Result<()> {
     }
     Ok(())
 }
-
-

@@ -34,5 +34,8 @@ pub fn random_hex_id(bytes: usize) -> Result<String, crypto::CryptoError> {
 /// Validate a server-generated lowercase 32-char hex ID or any ID we accept in
 /// API paths (all IDs in amo-vault are 32 lowercase hex chars).
 pub fn validate_hex_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

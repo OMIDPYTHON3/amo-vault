@@ -107,10 +107,12 @@ pub fn argon2id(
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     ensure_init()?;
     if out_len == 0 {
-        return Err(CryptoError::InvalidLength("argon2id output length must be > 0"));
+        return Err(CryptoError::InvalidLength(
+            "argon2id output length must be > 0",
+        ));
     }
     // Guard against absurd parameters coming from a corrupted metadata row.
-    if opslimit == 0 || memlimit < 8 * 1024 * 1024 || memlimit > 1024 * 1024 * 1024 {
+    if opslimit == 0 || !(8 * 1024 * 1024..=1024 * 1024 * 1024).contains(&memlimit) {
         return Err(CryptoError::Kdf("invalid Argon2id parameters".into()));
     }
     let mut out = Zeroizing::new(vec![0u8; out_len]);
@@ -158,7 +160,11 @@ pub fn aead_seal(
             &mut out_len,
             plaintext.as_ptr(),
             plaintext.len() as c_ulonglong,
-            if aad.is_empty() { std::ptr::null() } else { aad.as_ptr() },
+            if aad.is_empty() {
+                std::ptr::null()
+            } else {
+                aad.as_ptr()
+            },
             aad.len() as c_ulonglong,
             std::ptr::null(),
             nonce.as_ptr(),
@@ -183,7 +189,9 @@ pub fn aead_open(
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     ensure_init()?;
     if ciphertext.len() < TAG_LEN {
-        return Err(CryptoError::InvalidLength("ciphertext shorter than authentication tag"));
+        return Err(CryptoError::InvalidLength(
+            "ciphertext shorter than authentication tag",
+        ));
     }
     let plaintext_len = ciphertext.len() - TAG_LEN;
     let mut out = Zeroizing::new(vec![0u8; plaintext_len]);
@@ -195,7 +203,11 @@ pub fn aead_open(
             std::ptr::null_mut(),
             ciphertext.as_ptr(),
             ciphertext.len() as c_ulonglong,
-            if aad.is_empty() { std::ptr::null() } else { aad.as_ptr() },
+            if aad.is_empty() {
+                std::ptr::null()
+            } else {
+                aad.as_ptr()
+            },
             aad.len() as c_ulonglong,
             nonce.as_ptr(),
             key.as_ptr(),
@@ -233,6 +245,26 @@ pub fn derive_subkey(
         return Err(CryptoError::Kdf("crypto_generichash failed".into()));
     }
     Ok(out)
+}
+
+/// Keyed BLAKE2b-256 used for deterministic encrypted-index lookups (for
+/// example hashing a filesystem path for an external library row search).
+/// The key must be a 32-byte secret derived from the vault master key.
+pub fn keyed_hash_32(key: &[u8; KEY_LEN], input: &[u8]) -> Vec<u8> {
+    let _ = ensure_init();
+    let mut out = vec![0u8; 32];
+    let rc = unsafe {
+        sodium::crypto_generichash(
+            out.as_mut_ptr(),
+            32,
+            input.as_ptr(),
+            input.len() as c_ulonglong,
+            key.as_ptr(),
+            KEY_LEN,
+        )
+    };
+    debug_assert_eq!(rc, 0);
+    out
 }
 
 /// Unkeyed BLAKE2b hash with 32-byte output. Used for hashing session tokens

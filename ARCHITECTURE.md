@@ -29,37 +29,55 @@ disconnects.
 
 ```
 src/
-  main.rs          process startup, config, graceful shutdown
-  config.rs        environment configuration and defaults (ARM64-friendly)
-  error.rs         typed API errors, safe client messages, structured logging
+  main.rs            process startup, config, maintenance tasks, graceful shutdown
+  lib.rs             library crate root (lets integration tests use internals)
+  config.rs          environment configuration and defaults (ARM64-friendly)
+  error.rs           typed API errors, safe client messages, structured logging
+  state.rs           AppState: pool, vault, storage, limits, key lock, semaphores
+  secret.rs          zeroizing secret-string wrapper
+  util.rs            small shared helpers (hex, time, ids)
+  limit.rs           resizable semaphore used for bounded concurrency
+  auth.rs            sessions, CSRF tokens, password hashing, lockout/rate limiting
   crypto/
-    mod.rs         libsodium FFI wrapper: init, RNG, Argon2id, XChaCha20-Poly1305, BLAKE2b
-    keys.rs        master key, recovery key, wrapping, name encryption
-  vault.rs         locked/unlocked vault state, key slots, rotation, recovery, backup metadata
-  db.rs            SQLite pool, PRAGMAs, migrations, transactional helpers
-  models.rs        shared API/domain types (no secrets in serialization)
+    mod.rs           libsodium FFI: init, RNG, Argon2id, XChaCha20-Poly1305, BLAKE2b
+    keys.rs          master/recovery key wrapping, DEK wrapping, name encryption, KDF params
+  vault.rs           locked/unlocked state, key slots, rotation, recovery, metadata backup
+  db.rs              SQLite pool, PRAGMAs, embedded migrations, settings helpers
+  models.rs          shared API/domain types (no secrets in serialization)
   storage/
-    format.rs      versioned 96-byte header, chunk offsets, AAD, nonce derivation
-    engine.rs      streaming encryptor, random-access decryptor, range reader
-    cache.rs       bounded LRU plaintext chunk cache with zeroization
-    manager.rs     blob path mapping, staging, atomic finalize, deletion, reconciliation
+    format.rs        versioned 96-byte header, chunk offsets, AAD, nonce derivation
+    engine.rs        streaming encryptor, random-access decryptor, chunk seal/open
+    cache.rs         bounded plaintext chunk cache with zeroization
+    manager.rs       blob path mapping, staging, atomic finalize, deletion, reconciliation
+    source.rs        MediaSource: uniform plaintext read over encrypted or plain files
+  stream.rs          HTTP Range parsing and bounded plaintext response streams
+  library.rs         file/folder rows, encrypted names, listings, playback state
+  libraries.rs       external libraries: CRUD, read-only scanner, scan progress, DTOs
+  libraryfs.rs       path safety, filesystem capability + free-space checks, fsync helpers
+  inplace.rs         journaled in-place encrypt/decrypt engine and crash recovery
+  media_open.rs      single entry point to open any of the three storage layouts
+  upload_staging.rs  upload staging inside a library plus atomic no-replace finalize
+  fsops.rs           physical rename/move/delete for library files
+  consistency.rs     per-layout storage verification report
+  pipeline.rs        post-scan media processing orchestration
   media/
-    mod.rs         media classification, probe metadata normalization, compatibility checks
-    ffmpeg.rs      optional FFprobe/FFmpeg jobs over bounded plaintext streams/loopback input
+    mod.rs           classification, probe normalization, compatibility, SRT→VTT
+    ffmpeg.rs        optional FFprobe/FFmpeg jobs over a bounded plaintext loopback
   api/
-    mod.rs         router composition, auth/CSRF middleware, security headers
-    auth.rs        setup/login/sessions/logout/change password/recovery/rotation
-    files.rs       folders/files CRUD, listing, search, favorites, playback progress
-    uploads.rs     resumable chunked encrypted upload sessions
-    streaming.rs   HTTP Range streaming, downloads, bounded decryption stream
-    media.rs       thumbnails, subtitle listing/extraction, previews, optional transcode
-    settings.rs    settings, sessions, storage usage/consistency, metadata backup
-migrations/        SQLx SQL migrations
+    mod.rs           router composition, auth/CSRF middleware, security headers, SPA
+    auth_handlers.rs setup/login/sessions/logout/password/recovery/rotation/backup
+    files.rs         folders/files CRUD, listing, rename/move/delete, media endpoints
+    uploads.rs       resumable chunked uploads (app storage and direct-to-library)
+    libraries.rs     library CRUD, scanning, in-place encryption operations
+    settings.rs      settings, sessions, storage usage/relocation/verification, about
+migrations/        SQLx SQL migrations (embedded, run at startup)
 tests/             integration tests against real crypto/storage/API stacks
 web/               Vite + React + TypeScript + Tailwind frontend
-deploy/            systemd unit and install/update/uninstall/backup/restore scripts
-docs/              API documentation etc.
+deploy/            systemd unit, env template, install/uninstall/backup/restore scripts
 ```
+
+Top-level docs: `README.md`, `INSTALLATION.md`, `BACKUP_RESTORE.md`, `DEVELOPMENT.md`,
+`API.md`, `ARCHITECTURE.md`, `SECURITY.md`, `ENCRYPTION_FORMAT.md`, `TASKS.md`.
 
 ## 3. Data Directories
 
@@ -70,13 +88,20 @@ DATA_DIR/                     (0700, env AMO_VAULT_DATA_DIR; default ./data)
   .storage_location           Pointer to active blobs directory
   keys/                       Reserved for metadata export artifacts (not plaintext keys)
 STORAGE_DIR/                  (0700, default DATA_DIR/storage; changeable in Settings)
-  blobs/<aa>/<bb>/<id>.amov   Encrypted media blobs, named by random storage ID
+  blobs/<aa>/<bb>/<id>.amov   Encrypted app-managed blobs, named by random storage ID
   tmp/uploads/<upload_id>.part  Encrypted staging files for in-progress uploads
   tmp/cleanup/                Temp files during safe relocation/cleanup
+
+<library root>/               any existing media directory the user points at
+  Movies/…                    original files, untouched until the user encrypts them
+  .amo-vault-tmp/             durable scratch copies during in-place conversion
 ```
 
-All paths used for blobs are derived from server-generated 128-bit random IDs validated
-against a strict lowercase-hex pattern. Clients never supply storage paths or blob IDs.
+Library roots are validated once on add (absolute, real directory, not `/`, not
+overlapping the data directory, not a symlink) and every path derived from a library row
+is re-checked for containment before use. All app-managed blob paths are derived from
+server-generated 128-bit random IDs validated against a strict lowercase-hex pattern.
+Clients never supply storage paths or blob IDs.
 User-visible names and folder hierarchy are encrypted in SQLite; only random IDs, sizes,
 technical media metadata, and wrapped keys are stored in plaintext columns.
 
@@ -106,6 +131,52 @@ technical media metadata, and wrapped keys are stored in plaintext columns.
 - **Integrity checks:** a consistency endpoint scans DB rows vs blob headers/lengths,
   detects missing/truncated/corrupt-header blobs, orphan blob files, and stale upload
   sessions, and removes safe temporary leftovers on request.
+
+## 4a. In-Place Encryption Engine (`src/inplace.rs`)
+
+The primary way media gets encrypted is *in place*: the file keeps its path, its
+directory and its name, and is rewritten as a v1 container where it already sits.
+
+**Three layouts coexist**, distinguished per row:
+
+| Layout | Marker | Read path |
+|---|---|---|
+| App-managed blob (legacy) | `managed_physical = 1` | `blobs/<aa>/<bb>/<id>.amov` |
+| Library file, encrypted | `encryption_state = 'encrypted'` | v1 container at the original path |
+| Library file, plaintext | `encryption_state = 'plaintext'` | the original file, read directly |
+
+`media_open::open_media_source` is the only reader; it dispatches on those markers and
+returns `409` for `encrypting`, `decrypting` and `missing`, so a half-converted file is
+never streamed.
+
+**Conversion is journaled and crash-safe:**
+
+1. A journal row is written (`preparing`) with the source path (encrypted), chunk size,
+   plaintext length, nonce base and target format.
+2. Chunks are processed in groups (`inplace_group_chunks`, default 8, max 16). Before a
+   group is overwritten, its current bytes are copied to a durable scratch file in
+   `<library>/.amo-vault-tmp/`, and both the scratch file and the journal row are fsync'd.
+   Only then are the group's chunks rewritten in the original file.
+3. Encryption walks chunk indices from highest to lowest; decryption walks 0 upward.
+   Overwriting a group can therefore never destroy data that has not been read yet.
+4. The header is written **last** when encrypting and destroyed **first** when decrypting,
+   so an interrupted file always fails closed.
+5. `finish_operation` re-reads the resulting container (length, header, and a chunk
+   authentication check) before committing metadata.
+
+**Recovery** (`recover_interrupted`, run at startup and on unlock) replays any journal row
+that is not terminally done, redoing the durable group from the scratch copy. It is
+idempotent and safe to run repeatedly. A failed conversion keeps its journal row and
+scratch copy so the operator can diagnose it; the file is never silently dropped or
+presented as playable.
+
+**Cancellation** is only accepted while the journal is still `preparing`. After the first
+modified byte, cancel is refused and the operation runs to completion — aborting there
+would risk the only good copy.
+
+**Filesystem preflight:** conversion is refused (`409`) on filesystems outside the
+allowlist (ext2/3/4, XFS, Btrfs, F2FS, tmpfs, overlayfs, ZFS) and when free space is
+insufficient for the expected growth plus one scratch group.
 
 ## 5. Key Management
 

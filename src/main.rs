@@ -1,3 +1,170 @@
-fn main() {
-    println!("amo-vault (server entrypoint under construction)");
+//! amo-vault server entrypoint.
+
+use std::sync::Arc;
+
+use amo_vault::api::build_app;
+use amo_vault::api::uploads::{cleanup_expired_uploads, recover_finalizing_uploads};
+use amo_vault::auth::purge_stale_sessions;
+use amo_vault::config::AppConfig;
+use amo_vault::crypto;
+use amo_vault::state::{build_state, setting_string};
+use tracing_subscriber::EnvFilter;
+
+fn print_help() {
+    println!(
+        "amo-vault {}\n\n\
+Self-hosted encrypted media vault and streaming server.\n\n\
+Environment:\n  \
+AMO_VAULT_DATA_DIR      Application data directory (default: ./data)\n  \
+AMO_VAULT_STORAGE_DIR   Initial encrypted storage directory (default: <data>/storage)\n  \
+AMO_VAULT_WEB_DIR       Built frontend directory (optional)\n  \
+AMO_VAULT_BIND          Default listen address (default: 127.0.0.1:8090)\n  \
+AMO_VAULT_COOKIE_SECURE Set to 1/true to mark cookies Secure (use behind HTTPS)\n  \
+AMO_VAULT_FFMPEG        Optional ffmpeg executable path\n  \
+AMO_VAULT_FFPROBE       Optional ffprobe executable path\n  \
+RUST_LOG                Tracing filter (default: amo_vault=info,tower_http=warn)\n",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+/// Minimal periodic maintenance: recover/finish interrupted uploads, remove
+/// expired upload staging and stale session rows. Runs infrequently to keep
+/// idle CPU and disk activity near zero on Raspberry Pi class hardware.
+async fn maintenance_loop(state: Arc<amo_vault::state::AppState>) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 3600));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // First tick completes immediately; initial startup already performs
+    // recovery explicitly below, so consume it first.
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        match recover_finalizing_uploads(&state).await {
+            Ok(()) => {}
+            Err(e) => tracing::warn!(error = %e, "upload recovery maintenance failed"),
+        }
+        match cleanup_expired_uploads(&state).await {
+            Ok((sessions, staging)) if sessions > 0 || staging > 0 => {
+                tracing::info!(sessions, staging, "expired uploads cleaned up");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "upload cleanup maintenance failed"),
+        }
+        match purge_stale_sessions(&state.pool).await {
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "session purge maintenance failed"),
+        }
+        if state.vault.is_unlocked() {
+            amo_vault::inplace::spawn_recovery(&state);
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return;
+    }
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("amo-vault {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    let config = AppConfig::from_env();
+    let filter =
+        EnvFilter::try_new(&config.log_env).unwrap_or_else(|_| EnvFilter::new("amo_vault=info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
+
+    if let Err(e) = crypto::ensure_init() {
+        eprintln!("failed to initialize libsodium: {e}");
+        std::process::exit(1);
+    }
+
+    let state = match build_state(config).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to initialize application state");
+            eprintln!("amo-vault: startup failed: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    // Finish any upload that committed metadata but crashed before moving its
+    // encrypted staging file into blobs/.
+    if let Err(e) = recover_finalizing_uploads(&state).await {
+        tracing::warn!(error = %e, "startup upload recovery failed");
+    }
+    if let Err(e) = cleanup_expired_uploads(&state).await {
+        tracing::warn!(error = %e, "startup expired upload cleanup failed");
+    }
+    if let Err(e) = purge_stale_sessions(&state.pool).await {
+        tracing::debug!(error = %e, "startup session purge failed");
+    }
+
+    let bind_address = setting_string(
+        &state.pool,
+        "bind_address",
+        state.config.bind_default.clone(),
+    )
+    .await;
+    let listener = match tokio::net::TcpListener::bind(&bind_address).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!(address = %bind_address, error = %e, "failed to bind listen address");
+            eprintln!("amo-vault: cannot listen on {bind_address}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let local_addr = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| bind_address.clone());
+
+    let app = build_app(Arc::clone(&state));
+    let maintenance = tokio::spawn(maintenance_loop(Arc::clone(&state)));
+
+    tracing::info!(
+        address = %local_addr,
+        data_dir = %state.config.data_dir.display(),
+        storage_root = %state.storage.root().display(),
+        frontend = state.config.web_dir.is_some(),
+        "amo-vault listening"
+    );
+
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+
+    maintenance.abort();
+    state.vault.lock();
+    if let Err(e) = result {
+        tracing::error!(error = %e, "server error");
+        eprintln!("amo-vault: server error: {e}");
+        std::process::exit(1);
+    }
 }

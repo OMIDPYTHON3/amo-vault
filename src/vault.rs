@@ -15,8 +15,9 @@ use sqlx::{Row, SqlitePool};
 use zeroize::Zeroizing;
 
 use crate::crypto::keys::{
-    self, derive_kek, derive_recovery_kek, generate_master_key, generate_recovery_key, make_key_check,
-    parse_recovery_key, unwrap_dek, unwrap_master_key, verify_key_check, wrap_dek, wrap_master_key, KdfParams,
+    self, derive_kek, derive_recovery_kek, generate_master_key, generate_recovery_key,
+    make_key_check, parse_recovery_key, unwrap_dek, unwrap_master_key, verify_key_check, wrap_dek,
+    wrap_master_key, KdfParams,
 };
 use crate::crypto::{constant_time_eq, random_array, random_hex, KEY_LEN, SALT_LEN};
 use crate::error::AppError;
@@ -39,7 +40,10 @@ impl Vault {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.master.read().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.master
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     pub fn lock(&self) {
@@ -101,7 +105,10 @@ impl std::fmt::Debug for EncryptionConfig {
 
 fn kdf_from_config(cfg: &EncryptionConfig) -> Result<KdfParams, AppError> {
     if cfg.kdf_opslimit <= 0 || cfg.kdf_memlimit <= 0 {
-        return Err(AppError::internal("invalid kdf params in config", "non-positive value"));
+        return Err(AppError::internal(
+            "invalid kdf params in config",
+            "non-positive value",
+        ));
     }
     let memlimit = usize::try_from(cfg.kdf_memlimit)
         .map_err(|_| AppError::internal("invalid kdf memlimit", "out of range"))?;
@@ -119,7 +126,9 @@ fn bytes_to_salt(bytes: &[u8]) -> Result<[u8; SALT_LEN], AppError> {
 
 fn validate_backup_field_len(field: &str, bytes: &[u8], expected: usize) -> Result<(), AppError> {
     if bytes.len() != expected {
-        return Err(AppError::BadRequest(format!("Invalid metadata backup: {field} has invalid length.")));
+        return Err(AppError::BadRequest(format!(
+            "Invalid metadata backup: {field} has invalid length."
+        )));
     }
     Ok(())
 }
@@ -204,8 +213,8 @@ async fn verify_password_master(
     let cfg = load_config(pool).await?.ok_or(AppError::SetupRequired)?;
     let params = kdf_from_config(&cfg)?;
     let kek = derive_kek_async(password.to_zeroizing_bytes(), cfg.password_salt, params).await?;
-    let master = unwrap_master_key(&kek, &cfg.password_wrapped_master, "password")
-        .map_err(|e| match e {
+    let master =
+        unwrap_master_key(&kek, &cfg.password_wrapped_master, "password").map_err(|e| match e {
             crate::crypto::CryptoError::Decrypt | crate::crypto::CryptoError::InvalidLength(_) => {
                 AppError::Unauthorized("Invalid password.")
             }
@@ -213,7 +222,10 @@ async fn verify_password_master(
         })?;
     drop(kek);
     if !verify_key_check(&master, &cfg.key_check) {
-        return Err(AppError::internal("master key check failed", "key check mismatch"));
+        return Err(AppError::internal(
+            "master key check failed",
+            "key check mismatch",
+        ));
     }
     Ok((cfg, master))
 }
@@ -266,10 +278,12 @@ pub async fn setup(
     let recovery_key = generate_recovery_key()?;
     let recovery_raw = parse_recovery_key(&recovery_key)?;
 
-    let password_kek = derive_kek_async(password.to_zeroizing_bytes(), password_salt, params).await?;
+    let password_kek =
+        derive_kek_async(password.to_zeroizing_bytes(), password_salt, params).await?;
     let password_wrapped = wrap_master_key(&password_kek, &master, "password")?;
     drop(password_kek);
-    let recovery_kek = derive_recovery_kek_async(Zeroizing::new(*recovery_raw), recovery_salt, params).await?;
+    let recovery_kek =
+        derive_recovery_kek_async(Zeroizing::new(*recovery_raw), recovery_salt, params).await?;
     let recovery_wrapped = wrap_master_key(&recovery_kek, &master, "recovery")?;
     drop(recovery_kek);
     let key_check = make_key_check(&master)?;
@@ -375,7 +389,8 @@ pub async fn regenerate_recovery_key(
     let recovery_key = generate_recovery_key()?;
     let recovery_raw = parse_recovery_key(&recovery_key)?;
     let salt = random_array::<SALT_LEN>()?;
-    let recovery_kek = derive_recovery_kek_async(Zeroizing::new(*recovery_raw), salt, params).await?;
+    let recovery_kek =
+        derive_recovery_kek_async(Zeroizing::new(*recovery_raw), salt, params).await?;
     let wrapped = wrap_master_key(&recovery_kek, &master, "recovery")?;
     drop(recovery_kek);
     let now = unix_secs();
@@ -419,7 +434,10 @@ pub async fn reset_with_recovery(
         })?;
     drop(recovery_kek);
     if !verify_key_check(&master, &cfg.key_check) {
-        return Err(AppError::internal("master key check failed", "key check mismatch"));
+        return Err(AppError::internal(
+            "master key check failed",
+            "key check mismatch",
+        ));
     }
     let new_salt = random_array::<SALT_LEN>()?;
     let new_kek = derive_kek_async(new_password.to_zeroizing_bytes(), new_salt, params).await?;
@@ -469,11 +487,13 @@ pub async fn rotate_master_key(
     let new_password_salt = random_array::<SALT_LEN>()?;
     let new_recovery_salt = random_array::<SALT_LEN>()?;
 
-    let new_password_kek = derive_kek_async(password.to_zeroizing_bytes(), new_password_salt, params).await?;
+    let new_password_kek =
+        derive_kek_async(password.to_zeroizing_bytes(), new_password_salt, params).await?;
     let new_password_wrapped = wrap_master_key(&new_password_kek, &new_master, "password")?;
     drop(new_password_kek);
     let new_recovery_kek =
-        derive_recovery_kek_async(Zeroizing::new(*new_recovery_raw), new_recovery_salt, params).await?;
+        derive_recovery_kek_async(Zeroizing::new(*new_recovery_raw), new_recovery_salt, params)
+            .await?;
     let new_recovery_wrapped = wrap_master_key(&new_recovery_kek, &new_master, "recovery")?;
     drop(new_recovery_kek);
     let new_key_check = make_key_check(&new_master)?;
@@ -501,10 +521,9 @@ pub async fn rotate_master_key(
     }
 
     // Re-encrypt folder names with the new master-derived name key.
-    let folders: Vec<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT id, name_enc FROM folders")
-            .fetch_all(&mut *tx)
-            .await?;
+    let folders: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT id, name_enc FROM folders")
+        .fetch_all(&mut *tx)
+        .await?;
     for (id, enc) in folders {
         let name = keys::decrypt_name(&old_master, "folder", &id, &enc)
             .map_err(|e| AppError::internal("rotate decrypt folder name", e))?;
@@ -518,10 +537,9 @@ pub async fn rotate_master_key(
     }
 
     // Re-encrypt file names.
-    let files: Vec<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT id, name_enc FROM files")
-            .fetch_all(&mut *tx)
-            .await?;
+    let files: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT id, name_enc FROM files")
+        .fetch_all(&mut *tx)
+        .await?;
     for (id, enc) in files {
         let name = keys::decrypt_name(&old_master, "file", &id, &enc)
             .map_err(|e| AppError::internal("rotate decrypt file name", e))?;
@@ -535,11 +553,10 @@ pub async fn rotate_master_key(
     }
 
     // Re-encrypt pending upload names and re-wrap their DEKs.
-    let uploads: Vec<(String, String, Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, file_id, name_enc, wrapped_dek FROM upload_sessions",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
+    let uploads: Vec<(String, String, Vec<u8>, Vec<u8>)> =
+        sqlx::query_as("SELECT id, file_id, name_enc, wrapped_dek FROM upload_sessions")
+            .fetch_all(&mut *tx)
+            .await?;
     for (id, file_id, enc, wrapped) in uploads {
         let name = keys::decrypt_name(&old_master, "file", &file_id, &enc)
             .map_err(|e| AppError::internal("rotate decrypt upload name", e))?;
@@ -632,9 +649,11 @@ pub async fn export_metadata_backup(pool: &SqlitePool) -> Result<MetadataBackup,
 }
 
 fn decode_backup_field(field: &str, value: &str) -> Result<Vec<u8>, AppError> {
-    STANDARD
-        .decode(value.as_bytes())
-        .map_err(|_| AppError::BadRequest(format!("Invalid metadata backup: {field} is not valid base64.")))
+    STANDARD.decode(value.as_bytes()).map_err(|_| {
+        AppError::BadRequest(format!(
+            "Invalid metadata backup: {field} is not valid base64."
+        ))
+    })
 }
 
 /// Restore an encryption-metadata backup into a *fresh* database (no existing
@@ -652,7 +671,7 @@ pub async fn import_metadata_backup(
             "Unsupported encryption metadata backup format or version.".into(),
         ));
     }
-    if backup.format_version as u16 != FORMAT_VERSION {
+    if backup.format_version != FORMAT_VERSION {
         return Err(AppError::BadRequest(format!(
             "Backup uses unsupported encryption format version {}.",
             backup.format_version
@@ -663,32 +682,49 @@ pub async fn import_metadata_backup(
     }
     let password_salt_v = decode_backup_field("password_salt", &backup.password_salt)?;
     let recovery_salt_v = decode_backup_field("recovery_salt", &backup.recovery_salt)?;
-    let password_wrapped = decode_backup_field("password_wrapped_master", &backup.password_wrapped_master)?;
-    let recovery_wrapped = decode_backup_field("recovery_wrapped_master", &backup.recovery_wrapped_master)?;
+    let password_wrapped =
+        decode_backup_field("password_wrapped_master", &backup.password_wrapped_master)?;
+    let recovery_wrapped =
+        decode_backup_field("recovery_wrapped_master", &backup.recovery_wrapped_master)?;
     let key_check = decode_backup_field("key_check", &backup.key_check)?;
     validate_backup_field_len("password_salt", &password_salt_v, SALT_LEN)?;
     validate_backup_field_len("recovery_salt", &recovery_salt_v, SALT_LEN)?;
-    validate_backup_field_len("password_wrapped_master", &password_wrapped, crate::crypto::NONCE_LEN + KEY_LEN + crate::crypto::TAG_LEN)?;
-    validate_backup_field_len("recovery_wrapped_master", &recovery_wrapped, crate::crypto::NONCE_LEN + KEY_LEN + crate::crypto::TAG_LEN)?;
-    validate_backup_field_len("key_check", &key_check, crate::crypto::NONCE_LEN + KEY_LEN + crate::crypto::TAG_LEN)?;
+    validate_backup_field_len(
+        "password_wrapped_master",
+        &password_wrapped,
+        crate::crypto::NONCE_LEN + KEY_LEN + crate::crypto::TAG_LEN,
+    )?;
+    validate_backup_field_len(
+        "recovery_wrapped_master",
+        &recovery_wrapped,
+        crate::crypto::NONCE_LEN + KEY_LEN + crate::crypto::TAG_LEN,
+    )?;
+    validate_backup_field_len(
+        "key_check",
+        &key_check,
+        crate::crypto::NONCE_LEN + KEY_LEN + crate::crypto::TAG_LEN,
+    )?;
     let password_salt = bytes_to_salt(&password_salt_v)?;
     let recovery_salt = bytes_to_salt(&recovery_salt_v)?;
     let params = KdfParams {
         opslimit: backup.kdf_opslimit,
-        memlimit: usize::try_from(backup.kdf_memlimit)
-            .map_err(|_| AppError::BadRequest("Invalid metadata backup: kdf_memlimit out of range.".into()))?,
+        memlimit: usize::try_from(backup.kdf_memlimit).map_err(|_| {
+            AppError::BadRequest("Invalid metadata backup: kdf_memlimit out of range.".into())
+        })?,
     };
     let kek = derive_kek_async(password.to_zeroizing_bytes(), password_salt, params).await?;
-    let master = unwrap_master_key(&kek, &password_wrapped, "password")
-        .map_err(|e| match e {
-            crate::crypto::CryptoError::Decrypt | crate::crypto::CryptoError::InvalidLength(_) => {
-                AppError::Unauthorized("Invalid password.")
-            }
-            other => AppError::internal("unwrap backup master key", other),
-        })?;
+    let master = unwrap_master_key(&kek, &password_wrapped, "password").map_err(|e| match e {
+        crate::crypto::CryptoError::Decrypt | crate::crypto::CryptoError::InvalidLength(_) => {
+            AppError::Unauthorized("Invalid password.")
+        }
+        other => AppError::internal("unwrap backup master key", other),
+    })?;
     drop(kek);
     if !verify_key_check(&master, &key_check) {
-        return Err(AppError::internal("master key check failed", "backup key check mismatch"));
+        return Err(AppError::internal(
+            "master key check failed",
+            "backup key check mismatch",
+        ));
     }
     let now = unix_secs();
     let mut tx = pool.begin().await?;
@@ -729,7 +765,10 @@ pub async fn import_metadata_backup(
 
 /// Helper used by tests and callers that need to verify a recovery key without
 /// changing state: derives from the recovery slot and checks the master key.
-pub async fn verify_recovery_key(pool: &SqlitePool, recovery_key: &SecretString) -> Result<bool, AppError> {
+pub async fn verify_recovery_key(
+    pool: &SqlitePool,
+    recovery_key: &SecretString,
+) -> Result<bool, AppError> {
     let cfg = load_config(pool).await?.ok_or(AppError::SetupRequired)?;
     let params = kdf_from_config(&cfg)?;
     let raw = match parse_recovery_key(recovery_key.expose()) {

@@ -67,7 +67,9 @@ impl From<EngineError> for StorageError {
 
 /// Validate a server-generated 32-char lowercase hex ID.
 pub fn is_valid_hex_id(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 32
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn secure_dir(path: &Path) -> io::Result<()> {
@@ -131,7 +133,11 @@ impl std::fmt::Debug for StorageManager {
 impl StorageManager {
     /// Initialize the storage directory layout (creating it if needed with
     /// 0700 permissions) and construct a manager with bounded cache/ops.
-    pub fn new(root: PathBuf, cache_bytes: usize, max_concurrent_ops: usize) -> Result<Self, StorageError> {
+    pub fn new(
+        root: PathBuf,
+        cache_bytes: usize,
+        max_concurrent_ops: usize,
+    ) -> Result<Self, StorageError> {
         let root = init_layout(&root)?;
         let cache = Arc::new(Mutex::new(ChunkCache::new(cache_bytes)));
         Ok(Self {
@@ -150,7 +156,10 @@ impl StorageManager {
     }
 
     pub fn cache_bytes(&self) -> usize {
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).max_bytes()
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .max_bytes()
     }
 
     pub fn set_cache_bytes(&self, bytes: usize) {
@@ -193,7 +202,10 @@ impl StorageManager {
     pub fn staging_path(&self, upload_id: &str) -> Result<PathBuf, StorageError> {
         validate_or_err(upload_id, "upload")?;
         let root = self.root();
-        Ok(root.join("tmp").join("uploads").join(format!("{upload_id}.part")))
+        Ok(root
+            .join("tmp")
+            .join("uploads")
+            .join(format!("{upload_id}.part")))
     }
 
     /// Create a new staging file containing the encrypted blob header and fsync
@@ -235,7 +247,12 @@ impl StorageManager {
     }
 
     /// Read back a range of staging bytes (used for verification/resume checks).
-    pub fn read_staging_range(&self, upload_id: &str, offset: u64, len: usize) -> Result<Vec<u8>, StorageError> {
+    pub fn read_staging_range(
+        &self,
+        upload_id: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, StorageError> {
         use std::os::unix::fs::FileExt;
         let path = self.staging_path(upload_id)?;
         let file = open_nofollow_read(&path)?;
@@ -258,6 +275,26 @@ impl StorageManager {
         let path = self.staging_path(upload_id)?;
         let meta = fs::metadata(&path)?;
         Ok(meta.len())
+    }
+
+    /// Return whether the encrypted upload staging file exists.
+    pub fn staging_exists(&self, upload_id: &str) -> Result<bool, StorageError> {
+        let path = self.staging_path(upload_id)?;
+        match fs::metadata(&path) {
+            Ok(meta) => Ok(meta.is_file()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StorageError::Io(e)),
+        }
+    }
+
+    /// Return whether a finalized encrypted blob exists.
+    pub fn blob_exists(&self, storage_id: &str) -> Result<bool, StorageError> {
+        let path = self.blob_path(storage_id)?;
+        match fs::metadata(&path) {
+            Ok(meta) => Ok(meta.is_file()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StorageError::Io(e)),
+        }
     }
 
     /// Remove a staging file. Missing staging files are reported as `false`.
@@ -359,7 +396,7 @@ impl StorageManager {
             .ops_semaphore
             .acquire()
             .await
-            .map_err(|_| StorageError::SemaphoreClosed)?;
+            .ok_or(StorageError::SemaphoreClosed)?;
         let join = tokio::task::spawn_blocking(move || {
             let res = f();
             drop(permit);
@@ -384,19 +421,25 @@ impl StorageManager {
                 validate_or_err(&storage_id, "storage")?;
                 let path = mgr.blob_path(&storage_id)?;
                 let cache = mgr.cache();
-                EncryptedReader::open(&path, &dek, expected_file_id.as_ref(), Some(cache)).map_err(|e| match e {
-                    EngineError::Io(io_err) if io_err.kind() == io::ErrorKind::NotFound => {
-                        StorageError::NotFound("encrypted blob".into())
-                    }
-                    other => StorageError::Engine(other),
-                })
+                EncryptedReader::open(&path, &dek, expected_file_id.as_ref(), Some(cache)).map_err(
+                    |e| match e {
+                        EngineError::Io(io_err) if io_err.kind() == io::ErrorKind::NotFound => {
+                            StorageError::NotFound("encrypted blob".into())
+                        }
+                        other => StorageError::Engine(other),
+                    },
+                )
             })
             .await?;
         Ok(Arc::new(reader))
     }
 
     /// Read/authenticate one chunk on a blocking thread under the semaphore.
-    pub async fn read_chunk(self: &Arc<Self>, reader: Arc<EncryptedReader>, index: u64) -> Result<CachedChunk, StorageError> {
+    pub async fn read_chunk(
+        self: &Arc<Self>,
+        reader: Arc<EncryptedReader>,
+        index: u64,
+    ) -> Result<CachedChunk, StorageError> {
         self.run_bounded(move || reader.read_chunk(index).map_err(StorageError::from))
             .await
     }
@@ -443,18 +486,27 @@ impl StorageManager {
         expected_encrypted_len: u64,
     ) -> Result<PathBuf, StorageError> {
         let this = Arc::clone(self);
-        self.run_bounded(move || this.finalize_staging(&upload_id, &storage_id, expected_encrypted_len))
-            .await
+        self.run_bounded(move || {
+            this.finalize_staging(&upload_id, &storage_id, expected_encrypted_len)
+        })
+        .await
     }
 
     /// Discard a staging upload file.
-    pub async fn discard_staging_async(self: &Arc<Self>, upload_id: String) -> Result<bool, StorageError> {
+    pub async fn discard_staging_async(
+        self: &Arc<Self>,
+        upload_id: String,
+    ) -> Result<bool, StorageError> {
         let this = Arc::clone(self);
-        self.run_bounded(move || this.discard_staging(&upload_id)).await
+        self.run_bounded(move || this.discard_staging(&upload_id))
+            .await
     }
 
     /// Get the current staging file length in bytes.
-    pub async fn staging_len_async(self: &Arc<Self>, upload_id: String) -> Result<u64, StorageError> {
+    pub async fn staging_len_async(
+        self: &Arc<Self>,
+        upload_id: String,
+    ) -> Result<u64, StorageError> {
         let this = Arc::clone(self);
         self.run_bounded(move || this.staging_len(&upload_id)).await
     }
@@ -496,6 +548,31 @@ impl StorageManager {
         Ok(found)
     }
 
+    /// List upload staging IDs (filenames `<id>.part`) currently present.
+    pub fn list_staging_ids(&self) -> Result<HashSet<String>, StorageError> {
+        let mut found = HashSet::new();
+        let uploads = self.uploads_tmp_dir();
+        let entries = match fs::read_dir(&uploads) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(found),
+            Err(e) => return Err(StorageError::Io(e)),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if let Some(stem) = name.strip_suffix(".part") {
+                if is_valid_hex_id(stem) {
+                    found.insert(stem.to_owned());
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Remove staging files whose upload IDs are not in `keep_ids`, remove
     /// orphan blob files whose IDs are not in `known_storage_ids`, and clear
     /// leftover scratch files in `tmp/cleanup`. Runs at startup before serving
@@ -519,10 +596,8 @@ impl StorageManager {
                     .strip_suffix(".part")
                     .map(|id| keep_upload_ids.contains(id))
                     .unwrap_or(false);
-                if !keep {
-                    if fs::remove_file(&path).is_ok() {
-                        removed_staging += 1;
-                    }
+                if !keep && fs::remove_file(&path).is_ok() {
+                    removed_staging += 1;
                 }
             }
         }
@@ -604,6 +679,18 @@ impl StorageManager {
         }
         fsync_dir(&dst_blobs)?;
         fsync_dir(&dst_uploads)?;
+        // Remove now-empty shard directories from the old root so relocation
+        // leaves no stale encrypted-media layout behind.
+        if let Ok(level1) = fs::read_dir(&src_blobs) {
+            for a in level1.flatten() {
+                if let Ok(level2) = fs::read_dir(a.path()) {
+                    for b in level2.flatten() {
+                        let _ = fs::remove_dir(b.path());
+                    }
+                }
+                let _ = fs::remove_dir(a.path());
+            }
+        }
         let mut guard = self.root.write().unwrap_or_else(|e| e.into_inner());
         *guard = new_root;
         Ok(old_root)
@@ -635,7 +722,9 @@ fn init_layout(root: &Path) -> Result<PathBuf, StorageError> {
     let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let meta = fs::metadata(&canonical)?;
     if !meta.is_dir() {
-        return Err(StorageError::InvalidPath("storage root is not a directory".into()));
+        return Err(StorageError::InvalidPath(
+            "storage root is not a directory".into(),
+        ));
     }
     // Reject symlinked storage root itself? canonicalize resolves it; we store
     // the canonical real path and operate only below it.
@@ -690,14 +779,11 @@ fn move_file_durable(src: &Path, dst: &Path) -> Result<(), StorageError> {
 /// default path from configuration/environment.
 pub fn resolve_storage_root(data_dir: &Path, initial: &Path) -> PathBuf {
     let pointer = data_dir.join("storage-root");
-    match fs::read_to_string(&pointer) {
-        Ok(contents) => {
-            let trimmed = contents.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
-            }
+    if let Ok(contents) = fs::read_to_string(&pointer) {
+        let trimmed = contents.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
         }
-        Err(_) => {}
     }
     initial.to_path_buf()
 }

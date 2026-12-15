@@ -50,9 +50,14 @@ impl AppConfig {
             std::env::var("AMO_VAULT_COOKIE_SECURE").ok().as_deref(),
             Some("1") | Some("true") | Some("TRUE") | Some("yes")
         );
-        let ffmpeg_path_env = std::env::var("AMO_VAULT_FFMPEG").ok().filter(|s| !s.trim().is_empty());
-        let ffprobe_path_env = std::env::var("AMO_VAULT_FFPROBE").ok().filter(|s| !s.trim().is_empty());
-        let log_env = std::env::var("RUST_LOG").unwrap_or_else(|_| "amo_vault=info,tower_http=warn".to_string());
+        let ffmpeg_path_env = std::env::var("AMO_VAULT_FFMPEG")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let ffprobe_path_env = std::env::var("AMO_VAULT_FFPROBE")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let log_env = std::env::var("RUST_LOG")
+            .unwrap_or_else(|_| "amo_vault=info,tower_http=warn".to_string());
         Self {
             data_dir,
             storage_dir_initial,

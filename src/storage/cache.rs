@@ -99,7 +99,8 @@ impl ChunkCache {
         if self.order.len() > self.entries.len().saturating_mul(4).max(64) {
             let valid: HashMap<&ChunkKey, u64> =
                 self.entries.iter().map(|(k, v)| (k, v.last_used)).collect();
-            self.order.retain(|(tick, key)| valid.get(key) == Some(tick));
+            self.order
+                .retain(|(tick, key)| valid.get(key) == Some(tick));
         }
     }
 

@@ -115,7 +115,9 @@ pub async fn assert_name_available(
         let enc: Vec<u8> = row.try_get("name_enc")?;
         let existing = decrypt_row_name(master, "folder", &id, &enc).await?;
         if existing == name {
-            return Err(AppError::Conflict("An item with that name already exists here.".into()));
+            return Err(AppError::Conflict(
+                "An item with that name already exists here.".into(),
+            ));
         }
     }
     let file_rows = match folder_id {
@@ -139,7 +141,9 @@ pub async fn assert_name_available(
         let enc: Vec<u8> = row.try_get("name_enc")?;
         let existing = decrypt_row_name(master, "file", &id, &enc).await?;
         if existing == name {
-            return Err(AppError::Conflict("An item with that name already exists here.".into()));
+            return Err(AppError::Conflict(
+                "An item with that name already exists here.".into(),
+            ));
         }
     }
     Ok(())
@@ -167,11 +171,27 @@ pub struct FileRow {
     pub position_ms: Option<i64>,
     pub last_played_at: Option<i64>,
     pub is_favorite: i64,
+    pub library_id: Option<String>,
+    pub disk_path_enc: Option<Vec<u8>>,
+    pub disk_path_hash: Option<Vec<u8>>,
+    pub encryption_state: String,
+    pub managed_physical: i64,
+    pub name_encrypted: i64,
+    pub missing: i64,
+    pub source_inode: Option<i64>,
+    pub source_dev: Option<i64>,
+    pub source_mtime: Option<i64>,
 }
 
-pub const FILE_SELECT_SQL: &str = "SELECT f.id, f.folder_id, f.name_enc, f.size_bytes, f.mime_type, f.media_kind,
+pub const FILE_SELECT_SQL: &str =
+    "SELECT f.id, f.folder_id, f.name_enc, f.size_bytes, f.mime_type, f.media_kind,
             f.storage_id, f.chunk_size, f.encrypted_size, f.format_version,
             f.width, f.height, f.duration_ms, f.created_at, f.updated_at,
+            f.library_id AS library_id, f.disk_path_enc AS disk_path_enc,
+            f.disk_path_hash AS disk_path_hash, f.encryption_state AS encryption_state,
+            f.source_inode AS source_inode, f.source_dev AS source_dev,
+            f.source_mtime AS source_mtime, f.managed_physical AS managed_physical,
+            f.name_encrypted AS name_encrypted, f.missing AS missing,
             mm.browser_compatible AS browser_compatible,
             mm.compatibility_reason AS compatibility_reason,
             p.position_ms AS position_ms,
@@ -206,6 +226,18 @@ impl FileRow {
             position_ms: row.try_get("position_ms").unwrap_or(None),
             last_played_at: row.try_get("last_played_at").unwrap_or(None),
             is_favorite: row.try_get::<i64, _>("is_favorite").unwrap_or(0),
+            library_id: row.try_get("library_id").unwrap_or(None),
+            disk_path_enc: row.try_get("disk_path_enc").unwrap_or(None),
+            disk_path_hash: row.try_get("disk_path_hash").unwrap_or(None),
+            encryption_state: row
+                .try_get("encryption_state")
+                .unwrap_or_else(|_| "encrypted".to_string()),
+            source_inode: row.try_get("source_inode").unwrap_or(None),
+            source_dev: row.try_get("source_dev").unwrap_or(None),
+            source_mtime: row.try_get("source_mtime").unwrap_or(None),
+            managed_physical: row.try_get("managed_physical").unwrap_or(0),
+            name_encrypted: row.try_get("name_encrypted").unwrap_or(0),
+            missing: row.try_get("missing").unwrap_or(0),
         })
     }
 }
@@ -219,16 +251,33 @@ pub async fn get_file_row(pool: &SqlitePool, file_id: &str) -> Result<FileRow, A
     FileRow::from_row(&row)
 }
 
-pub async fn list_folder_file_rows(pool: &SqlitePool, folder_id: Option<&str>) -> Result<Vec<FileRow>, AppError> {
-    let rows = match folder_id {
-        Some(fid) => {
+pub async fn list_folder_file_rows(
+    pool: &SqlitePool,
+    folder_id: Option<&str>,
+) -> Result<Vec<FileRow>, AppError> {
+    list_folder_file_rows_scoped(pool, folder_id, None).await
+}
+
+pub async fn list_folder_file_rows_scoped(
+    pool: &SqlitePool,
+    folder_id: Option<&str>,
+    library_id: Option<&str>,
+) -> Result<Vec<FileRow>, AppError> {
+    let rows = match (folder_id, library_id) {
+        (Some(fid), _) => {
             sqlx::query(&format!("{FILE_SELECT_SQL} WHERE f.folder_id = ? ORDER BY f.created_at DESC"))
                 .bind(fid)
                 .fetch_all(pool)
                 .await?
         }
-        None => {
-            sqlx::query(&format!("{FILE_SELECT_SQL} WHERE f.folder_id IS NULL ORDER BY f.created_at DESC"))
+        (None, Some(lib)) => {
+            sqlx::query(&format!("{FILE_SELECT_SQL} WHERE f.folder_id IS NULL AND f.library_id = ? ORDER BY f.created_at DESC"))
+                .bind(lib)
+                .fetch_all(pool)
+                .await?
+        }
+        (None, None) => {
+            sqlx::query(&format!("{FILE_SELECT_SQL} WHERE f.folder_id IS NULL AND f.library_id IS NULL ORDER BY f.created_at DESC"))
                 .fetch_all(pool)
                 .await?
         }
@@ -252,7 +301,10 @@ pub async fn list_favorite_file_rows(pool: &SqlitePool) -> Result<Vec<FileRow>, 
     rows.iter().map(FileRow::from_row).collect()
 }
 
-pub async fn list_recent_file_rows(pool: &SqlitePool, limit: i64) -> Result<Vec<FileRow>, AppError> {
+pub async fn list_recent_file_rows(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<FileRow>, AppError> {
     let rows = sqlx::query(&format!(
         "{FILE_SELECT_SQL} WHERE h.last_played_at IS NOT NULL ORDER BY h.last_played_at DESC LIMIT ?"
     ))
@@ -286,15 +338,28 @@ pub struct FileItem {
     pub stream_url: String,
     pub thumbnail_url: Option<String>,
     pub download_url: String,
+    pub library_id: Option<String>,
+    pub encryption_state: String,
+    pub encrypted: bool,
+    pub missing: bool,
+    pub name_encrypted: bool,
 }
 
 pub struct FolderCache {
     map: HashMap<Option<String>, Vec<String>>,
 }
 
+impl Default for FolderCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FolderCache {
     pub fn new() -> Self {
-        Self { map: HashMap::new() }
+        Self {
+            map: HashMap::new(),
+        }
     }
 
     pub async fn names_for(
@@ -361,6 +426,11 @@ pub async fn build_file_item(
         stream_url: media_stream_url(&row.id),
         thumbnail_url: thumb,
         download_url: format!("/api/files/{}/stream?download=1", row.id),
+        library_id: row.library_id.clone(),
+        encryption_state: row.encryption_state.clone(),
+        encrypted: row.encryption_state == "encrypted",
+        missing: row.missing != 0,
+        name_encrypted: row.name_encrypted != 0,
     })
 }
 
@@ -377,7 +447,11 @@ pub async fn build_file_items(
     Ok(out)
 }
 
-pub async fn get_file_item(pool: &SqlitePool, master: &[u8; KEY_LEN], file_id: &str) -> Result<FileItem, AppError> {
+pub async fn get_file_item(
+    pool: &SqlitePool,
+    master: &[u8; KEY_LEN],
+    file_id: &str,
+) -> Result<FileItem, AppError> {
     let row = get_file_row(pool, file_id).await?;
     let mut cache = FolderCache::new();
     build_file_item(pool, master, &row, &mut cache).await
@@ -390,6 +464,9 @@ pub struct FolderItem {
     pub parent_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub library_id: Option<String>,
+    pub encryption_state: String,
+    pub missing: bool,
 }
 
 pub async fn list_child_folders(
@@ -397,15 +474,43 @@ pub async fn list_child_folders(
     master: &[u8; KEY_LEN],
     parent_id: Option<&str>,
 ) -> Result<Vec<FolderItem>, AppError> {
-    let rows = match parent_id {
+    list_child_folders_scoped(pool, master, parent_id, None).await
+}
+
+pub async fn list_child_folders_scoped(
+    pool: &SqlitePool,
+    master: &[u8; KEY_LEN],
+    parent_id: Option<&str>,
+    library_id: Option<&str>,
+) -> Result<Vec<FolderItem>, AppError> {
+    // Scope root listings by library (legacy virtual folders have NULL).
+    let effective_library = match parent_id {
         Some(pid) => {
-            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at FROM folders WHERE parent_id = ? ORDER BY created_at ASC")
+            let lib: Option<String> =
+                sqlx::query_scalar("SELECT library_id FROM folders WHERE id = ?")
+                    .bind(pid)
+                    .fetch_optional(pool)
+                    .await?
+                    .flatten();
+            lib
+        }
+        None => library_id.map(str::to_owned),
+    };
+    let rows = match (parent_id, effective_library.as_deref()) {
+        (Some(pid), _) => {
+            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at, library_id, encryption_state, missing FROM folders WHERE parent_id = ? ORDER BY created_at ASC")
                 .bind(pid)
                 .fetch_all(pool)
                 .await?
         }
-        None => {
-            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at FROM folders WHERE parent_id IS NULL ORDER BY created_at ASC")
+        (None, Some(lib)) => {
+            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at, library_id, encryption_state, missing FROM folders WHERE parent_id IS NULL AND library_id = ? ORDER BY created_at ASC")
+                .bind(lib)
+                .fetch_all(pool)
+                .await?
+        }
+        (None, None) => {
+            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at, library_id, encryption_state, missing FROM folders WHERE parent_id IS NULL AND library_id IS NULL ORDER BY created_at ASC")
                 .fetch_all(pool)
                 .await?
         }
@@ -421,6 +526,11 @@ pub async fn list_child_folders(
             parent_id: row.try_get("parent_id")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
+            library_id: row.try_get("library_id").unwrap_or(None),
+            encryption_state: row
+                .try_get("encryption_state")
+                .unwrap_or_else(|_| "plaintext".into()),
+            missing: row.try_get::<i64, _>("missing").unwrap_or(0) != 0,
         });
     }
     Ok(out)
@@ -439,7 +549,10 @@ pub async fn folder_breadcrumbs(
     while let Some(id) = current {
         depth += 1;
         if depth > 128 {
-            return Err(AppError::internal("folder breadcrumb depth", "cycle detected"));
+            return Err(AppError::internal(
+                "folder breadcrumb depth",
+                "cycle detected",
+            ));
         }
         let row = sqlx::query("SELECT parent_id, name_enc FROM folders WHERE id = ?")
             .bind(&id)
@@ -477,10 +590,11 @@ pub async fn folder_is_descendant_of(
     folder_id: &str,
     candidate_parent: &str,
 ) -> Result<bool, AppError> {
-    let mut current = Some(folder_id.to_owned());
+    // True when `candidate_parent` is `folder_id` itself or lies below it.
+    let mut current = Some(candidate_parent.to_owned());
     let mut depth = 0usize;
     while let Some(id) = current {
-        if id == candidate_parent {
+        if id == folder_id {
             return Ok(true);
         }
         depth += 1;
@@ -500,11 +614,12 @@ pub async fn folder_is_descendant_of(
 }
 
 /// Delete a folder tree (folders + file rows) transactionally and return the
-/// storage IDs of files whose blobs should be removed after commit.
+/// storage IDs of files whose blobs should be removed after commit and the IDs
+/// of upload staging files that must be discarded.
 pub async fn delete_folder_tree(
     pool: &SqlitePool,
     root_folder_id: &str,
-) -> Result<Vec<String>, AppError> {
+) -> Result<(Vec<String>, Vec<String>), AppError> {
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM folders WHERE id = ?")
         .bind(root_folder_id)
         .fetch_one(pool)
@@ -527,11 +642,29 @@ pub async fn delete_folder_tree(
         }
         idx += 1;
         if all_folders.len() > 100_000 {
-            return Err(AppError::Conflict("Folder tree is too large to delete in one operation.".into()));
+            return Err(AppError::Conflict(
+                "Folder tree is too large to delete in one operation.".into(),
+            ));
         }
     }
     let mut storage_ids = Vec::new();
+    let mut staging_ids = Vec::new();
+    // Delete files and upload sessions for every folder in the subtree before
+    // removing any folder rows. Removing a parent folder cascades to child
+    // folder rows and would SET NULL on child files, orphaning them.
     for fid in &all_folders {
+        let uploads: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM upload_sessions WHERE folder_id = ?")
+                .bind(fid)
+                .fetch_all(&mut *tx)
+                .await?;
+        for (id,) in uploads {
+            sqlx::query("DELETE FROM upload_sessions WHERE folder_id = ?")
+                .bind(fid)
+                .execute(&mut *tx)
+                .await?;
+            staging_ids.push(id);
+        }
         let files: Vec<(String, String)> =
             sqlx::query_as("SELECT id, storage_id FROM files WHERE folder_id = ?")
                 .bind(fid)
@@ -544,13 +677,16 @@ pub async fn delete_folder_tree(
                 .await?;
             storage_ids.push(storage_id);
         }
+    }
+    // Delete deepest folders first so foreign-key cascades never skip rows.
+    for fid in all_folders.iter().rev() {
         sqlx::query("DELETE FROM folders WHERE id = ?")
             .bind(fid)
             .execute(&mut *tx)
             .await?;
     }
     tx.commit().await?;
-    Ok(storage_ids)
+    Ok((storage_ids, staging_ids))
 }
 
 /// Delete a single file row and return its storage id.
@@ -603,12 +739,15 @@ pub async fn record_playback(
     // Mark as watched at the very end so resume restarts from zero; callers
     // can still query progress_ms (we keep position near duration; frontend
     // treats >=95% as completed).
+    // Count a new "play" session only after a 30-minute gap; progress updates
+    // within an active session just refresh the timestamp and position.
+    let session_gap_cutoff = now - 1800;
     sqlx::query(
         "INSERT INTO playback_history (file_id, last_played_at, play_count, last_position_ms, duration_ms)
          VALUES (?, ?, 1, ?, ?)
          ON CONFLICT(file_id) DO UPDATE SET
            last_played_at = excluded.last_played_at,
-           play_count = playback_history.play_count + 1,
+           play_count = CASE WHEN playback_history.last_played_at < ? THEN playback_history.play_count + 1 ELSE playback_history.play_count END,
            last_position_ms = excluded.last_position_ms,
            duration_ms = excluded.duration_ms",
     )
@@ -616,6 +755,7 @@ pub async fn record_playback(
     .bind(now)
     .bind(position)
     .bind(duration)
+    .bind(session_gap_cutoff)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

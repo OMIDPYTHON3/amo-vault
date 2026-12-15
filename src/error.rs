@@ -50,7 +50,9 @@ impl AppError {
         match self {
             AppError::BadRequest(m) => m.clone(),
             AppError::Unauthorized(m) => (*m).to_owned(),
-            AppError::Locked => "The vault is locked. Sign in with your password to unlock it.".into(),
+            AppError::Locked => {
+                "The vault is locked. Sign in with your password to unlock it.".into()
+            }
             AppError::SetupRequired => "The vault has not been set up yet.".into(),
             AppError::Forbidden => "You do not have permission to perform this action.".into(),
             AppError::NotFound => "The requested resource was not found.".into(),
@@ -123,9 +125,9 @@ impl From<StorageError> for AppError {
             StorageError::InvalidId(_) | StorageError::InvalidPath(_) => {
                 AppError::BadRequest("Invalid identifier.".into())
             }
-            StorageError::AlreadyExists(_) | StorageError::Conflict(_) => {
-                AppError::Conflict("The resource already exists or conflicts with an existing one.".into())
-            }
+            StorageError::AlreadyExists(_) | StorageError::Conflict(_) => AppError::Conflict(
+                "The resource already exists or conflicts with an existing one.".into(),
+            ),
             other => AppError::internal("storage error", other),
         }
     }
@@ -135,10 +137,36 @@ impl From<crate::crypto::CryptoError> for AppError {
     fn from(err: crate::crypto::CryptoError) -> Self {
         match err {
             crate::crypto::CryptoError::Decrypt => AppError::Unauthorized("Invalid credentials."),
-            crate::crypto::CryptoError::InvalidFormat(msg) | crate::crypto::CryptoError::InvalidLength(msg) => {
+            crate::crypto::CryptoError::InvalidFormat(msg)
+            | crate::crypto::CryptoError::InvalidLength(msg) => {
                 AppError::BadRequest(format!("Invalid encrypted data: {msg}"))
             }
             other => AppError::internal("crypto error", other),
+        }
+    }
+}
+
+impl From<crate::storage::engine::EngineError> for AppError {
+    fn from(err: crate::storage::engine::EngineError) -> Self {
+        use crate::storage::engine::EngineError as E;
+        match err {
+            E::ChunkAuthenticationFailed { .. } | E::FileIdMismatch => AppError::Conflict(
+                "The encrypted file failed authentication. It is corrupted or was modified.".into(),
+            ),
+            E::LengthMismatch { .. } | E::IncompleteWrite { .. } => AppError::Conflict(
+                "The encrypted file length does not match its header (truncated or padded).".into(),
+            ),
+            E::Format(_) => {
+                AppError::Conflict("The file is not a valid amo-vault encrypted file.".into())
+            }
+            E::InvalidRange { .. } => {
+                AppError::BadRequest("The requested byte range is outside the file.".into())
+            }
+            E::WriteBeyondDeclaredLength | E::WriterFinished => {
+                AppError::Conflict("The encryption writer was used incorrectly.".into())
+            }
+            E::Io(e) => AppError::internal("storage I/O", e),
+            E::Crypto(e) => AppError::from(e),
         }
     }
 }

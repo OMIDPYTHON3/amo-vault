@@ -25,10 +25,23 @@ pub enum FormatError {
     InvalidChunkSize(u32),
     InvalidChunkCount,
     SizeOverflow,
-    InvalidChunkIndex { index: u64, total: u64 },
-    InvalidChunkLength { index: u64, expected: u64, actual: u64 },
-    TrailingData { expected: u64, actual: u64 },
-    Truncated { expected: u64, actual: u64 },
+    InvalidChunkIndex {
+        index: u64,
+        total: u64,
+    },
+    InvalidChunkLength {
+        index: u64,
+        expected: u64,
+        actual: u64,
+    },
+    TrailingData {
+        expected: u64,
+        actual: u64,
+    },
+    Truncated {
+        expected: u64,
+        actual: u64,
+    },
 }
 
 impl std::fmt::Display for FormatError {
@@ -36,7 +49,9 @@ impl std::fmt::Display for FormatError {
         match self {
             FormatError::TooShort => write!(f, "encrypted header is truncated"),
             FormatError::BadMagic => write!(f, "not an amo-vault encrypted blob"),
-            FormatError::UnsupportedVersion(v) => write!(f, "unsupported encryption format version {v}"),
+            FormatError::UnsupportedVersion(v) => {
+                write!(f, "unsupported encryption format version {v}")
+            }
             FormatError::UnsupportedCipher(c) => write!(f, "unsupported cipher id {c}"),
             FormatError::BadHeaderLength(n) => write!(f, "invalid header length {n}"),
             FormatError::UnsupportedFlags(fl) => write!(f, "unsupported header flags {fl:#x}"),
@@ -47,14 +62,27 @@ impl std::fmt::Display for FormatError {
             FormatError::InvalidChunkIndex { index, total } => {
                 write!(f, "chunk index {index} out of range (total {total})")
             }
-            FormatError::InvalidChunkLength { index, expected, actual } => {
-                write!(f, "chunk {index} has invalid length (expected {expected}, got {actual})")
+            FormatError::InvalidChunkLength {
+                index,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "chunk {index} has invalid length (expected {expected}, got {actual})"
+                )
             }
             FormatError::TrailingData { expected, actual } => {
-                write!(f, "encrypted blob has trailing data (expected {expected}, got {actual})")
+                write!(
+                    f,
+                    "encrypted blob has trailing data (expected {expected}, got {actual})"
+                )
             }
             FormatError::Truncated { expected, actual } => {
-                write!(f, "encrypted blob is truncated (expected {expected}, got {actual})")
+                write!(
+                    f,
+                    "encrypted blob is truncated (expected {expected}, got {actual})"
+                )
             }
         }
     }
@@ -147,8 +175,10 @@ impl FileHeader {
         if !(MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&chunk_size) {
             return Err(FormatError::InvalidChunkSize(chunk_size));
         }
-        let plaintext_len = u64::from_le_bytes(bytes[16..24].try_into().expect("slice length checked"));
-        let total_chunks = u64::from_le_bytes(bytes[24..32].try_into().expect("slice length checked"));
+        let plaintext_len =
+            u64::from_le_bytes(bytes[16..24].try_into().expect("slice length checked"));
+        let total_chunks =
+            u64::from_le_bytes(bytes[24..32].try_into().expect("slice length checked"));
         let expected_chunks = expected_chunk_count(plaintext_len, chunk_size)?;
         if total_chunks != expected_chunks {
             return Err(FormatError::InvalidChunkCount);
@@ -170,7 +200,10 @@ impl FileHeader {
 
     /// Expected total encrypted blob length (header + tags + plaintext).
     pub fn expected_blob_len(&self) -> Result<u64, FormatError> {
-        let tags = self.total_chunks.checked_mul(TAG_LEN as u64).ok_or(FormatError::SizeOverflow)?;
+        let tags = self
+            .total_chunks
+            .checked_mul(TAG_LEN as u64)
+            .ok_or(FormatError::SizeOverflow)?;
         (HEADER_LEN as u64)
             .checked_add(self.plaintext_len)
             .and_then(|v| v.checked_add(tags))
@@ -250,7 +283,8 @@ pub fn expected_chunk_count(plaintext_len: u64, chunk_size: u32) -> Result<u64, 
     let cs = chunk_size as u64;
     let full = plaintext_len / cs;
     let rem = plaintext_len % cs;
-    full.checked_add(u64::from(rem != 0)).ok_or(FormatError::SizeOverflow)
+    full.checked_add(u64::from(rem != 0))
+        .ok_or(FormatError::SizeOverflow)
 }
 
 /// Chunk index containing plaintext byte `offset` (requires offset < plaintext_len).
@@ -269,7 +303,13 @@ mod tests {
     use super::*;
 
     fn sample_header() -> FileHeader {
-        FileHeader::new([7u8; 16], 3 * 1024 * 1024 + 123, DEFAULT_CHUNK_SIZE, [9u8; 24]).unwrap()
+        FileHeader::new(
+            [7u8; 16],
+            3 * 1024 * 1024 + 123,
+            DEFAULT_CHUNK_SIZE,
+            [9u8; 24],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -294,7 +334,10 @@ mod tests {
             96 + h.plaintext_len + 4 * 16
         );
         let last = h.chunk_offset(3).unwrap();
-        assert_eq!(last + h.chunk_ciphertext_len(3).unwrap(), h.expected_blob_len().unwrap());
+        assert_eq!(
+            last + h.chunk_ciphertext_len(3).unwrap(),
+            h.expected_blob_len().unwrap()
+        );
     }
 
     #[test]
@@ -321,24 +364,42 @@ mod tests {
 
         let mut bad = encoded;
         bad[0] = b'X';
-        assert!(matches!(FileHeader::decode(&bad), Err(FormatError::BadMagic)));
+        assert!(matches!(
+            FileHeader::decode(&bad),
+            Err(FormatError::BadMagic)
+        ));
 
         let mut bad = encoded;
         bad[4] = 2;
-        assert!(matches!(FileHeader::decode(&bad), Err(FormatError::UnsupportedVersion(2))));
+        assert!(matches!(
+            FileHeader::decode(&bad),
+            Err(FormatError::UnsupportedVersion(2))
+        ));
 
         let mut bad = encoded;
         bad[12..16].copy_from_slice(&0u32.to_le_bytes());
-        assert!(matches!(FileHeader::decode(&bad), Err(FormatError::InvalidChunkSize(0))));
+        assert!(matches!(
+            FileHeader::decode(&bad),
+            Err(FormatError::InvalidChunkSize(0))
+        ));
 
         let mut bad = encoded;
         bad[24] ^= 1;
-        assert!(matches!(FileHeader::decode(&bad), Err(FormatError::InvalidChunkCount)));
+        assert!(matches!(
+            FileHeader::decode(&bad),
+            Err(FormatError::InvalidChunkCount)
+        ));
 
         let mut bad = encoded;
         bad[80] = 1;
-        assert!(matches!(FileHeader::decode(&bad), Err(FormatError::ReservedNotZero)));
+        assert!(matches!(
+            FileHeader::decode(&bad),
+            Err(FormatError::ReservedNotZero)
+        ));
 
-        assert!(matches!(FileHeader::decode(&encoded[..40]), Err(FormatError::TooShort)));
+        assert!(matches!(
+            FileHeader::decode(&encoded[..40]),
+            Err(FormatError::TooShort)
+        ));
     }
 }

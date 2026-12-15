@@ -26,11 +26,11 @@ use tokio::task::JoinHandle;
 
 use crate::config::AppConfig;
 use crate::crypto::constant_time_eq;
+use crate::crypto::random_hex;
 use crate::error::AppError;
 use crate::limit::ResizableSemaphore;
-use crate::stream::{parse_range_header, plaintext_range_stream};
-use crate::storage::{EncryptedReader, StorageManager};
-use crate::crypto::random_hex;
+use crate::storage::{MediaSource, StorageManager};
+use crate::stream::{parse_range_header, source_range_stream};
 use sqlx::SqlitePool;
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,8 +91,12 @@ impl MediaEngine {
     }
 
     async fn tool_paths(&self, pool: &SqlitePool) -> Result<ToolPaths, AppError> {
-        let ffmpeg_setting = crate::db::get_setting(pool, "ffmpeg_path").await?.unwrap_or_default();
-        let ffprobe_setting = crate::db::get_setting(pool, "ffprobe_path").await?.unwrap_or_default();
+        let ffmpeg_setting = crate::db::get_setting(pool, "ffmpeg_path")
+            .await?
+            .unwrap_or_default();
+        let ffprobe_setting = crate::db::get_setting(pool, "ffprobe_path")
+            .await?
+            .unwrap_or_default();
         let ffmpeg_spec = if !ffmpeg_setting.trim().is_empty() {
             ffmpeg_setting
         } else if let Some(p) = &self.config.ffmpeg_path_env {
@@ -126,23 +130,27 @@ impl MediaEngine {
     pub async fn ffmpeg_available(&self, pool: &SqlitePool) -> Result<bool, AppError> {
         Ok(self.tool_paths(pool).await?.ffmpeg.is_some())
     }
-
 }
 
 impl MediaEngine {
     /// Run FFprobe via loopback input and return bounded raw JSON stdout.
-    pub async fn probe_raw(&self, pool: &SqlitePool, reader: Arc<EncryptedReader>) -> Option<Vec<u8>> {
+    pub async fn probe_raw(&self, pool: &SqlitePool, reader: Arc<MediaSource>) -> Option<Vec<u8>> {
         let paths = self.tool_paths(pool).await.ok()?;
         let ffprobe = paths.ffprobe?;
-        let _permit = self.job_limit.acquire().await.ok()?;
-        let input = LoopbackInput::start(Arc::clone(&self.storage), reader).await.ok()?;
+        let _permit = self.job_limit.acquire().await?;
+        let input = LoopbackInput::start(Arc::clone(&reader)).await.ok()?;
         let mut cmd = Command::new(ffprobe);
-        cmd.arg("-v").arg("error")
-            .arg("-print_format").arg("json")
+        cmd.arg("-v")
+            .arg("error")
+            .arg("-print_format")
+            .arg("json")
             .arg("-show_format")
             .arg("-show_streams")
-            .arg("-i").arg(input.url());
-        run_capture(cmd, Duration::from_secs(30), 4 * 1024 * 1024).await.ok()
+            .arg("-i")
+            .arg(input.url());
+        run_capture(cmd, Duration::from_secs(30), 4 * 1024 * 1024)
+            .await
+            .ok()
     }
 
     /// Generate a poster JPEG from the first suitable frame. Returns None if
@@ -150,24 +158,33 @@ impl MediaEngine {
     pub async fn generate_poster(
         &self,
         pool: &SqlitePool,
-        reader: Arc<EncryptedReader>,
+        reader: Arc<MediaSource>,
         media_kind: &str,
     ) -> Option<Vec<u8>> {
         let paths = self.tool_paths(pool).await.ok()?;
         let ffmpeg = paths.ffmpeg?;
-        let _permit = self.job_limit.acquire().await.ok()?;
-        let input = LoopbackInput::start(Arc::clone(&self.storage), reader).await.ok()?;
+        let _permit = self.job_limit.acquire().await?;
+        let input = LoopbackInput::start(Arc::clone(&reader)).await.ok()?;
         let mut cmd = Command::new(ffmpeg);
-        cmd.arg("-v").arg("error").arg("-nostdin").arg("-hide_banner");
+        cmd.arg("-v")
+            .arg("error")
+            .arg("-nostdin")
+            .arg("-hide_banner");
         if media_kind == "video" {
             cmd.arg("-ss").arg("1");
         }
-        cmd.arg("-i").arg(input.url())
-            .arg("-frames:v").arg("1")
-            .arg("-vf").arg("scale=w='min(640,iw)':h=-2")
-            .arg("-f").arg("image2")
-            .arg("-vcodec").arg("mjpeg")
-            .arg("-q:v").arg("5")
+        cmd.arg("-i")
+            .arg(input.url())
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-vf")
+            .arg("scale=w='min(640,iw)':h=-2")
+            .arg("-f")
+            .arg("image2")
+            .arg("-vcodec")
+            .arg("mjpeg")
+            .arg("-q:v")
+            .arg("5")
             .arg("pipe:1");
         match run_capture(cmd, Duration::from_secs(30), 8 * 1024 * 1024).await {
             Ok(bytes) if bytes.len() > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 => Some(bytes),
@@ -180,23 +197,37 @@ impl MediaEngine {
     pub async fn generate_preview(
         &self,
         pool: &SqlitePool,
-        reader: Arc<EncryptedReader>,
+        reader: Arc<MediaSource>,
         t_secs: f64,
     ) -> Option<Vec<u8>> {
         let paths = self.tool_paths(pool).await.ok()?;
         let ffmpeg = paths.ffmpeg?;
-        let _permit = self.job_limit.acquire().await.ok()?;
-        let input = LoopbackInput::start(Arc::clone(&self.storage), reader).await.ok()?;
-        let t = if t_secs.is_finite() && t_secs >= 0.0 { t_secs } else { 0.0 };
+        let _permit = self.job_limit.acquire().await?;
+        let input = LoopbackInput::start(Arc::clone(&reader)).await.ok()?;
+        let t = if t_secs.is_finite() && t_secs >= 0.0 {
+            t_secs
+        } else {
+            0.0
+        };
         let mut cmd = Command::new(ffmpeg);
-        cmd.arg("-v").arg("error").arg("-nostdin").arg("-hide_banner")
-            .arg("-ss").arg(format!("{t:.3}"))
-            .arg("-i").arg(input.url())
-            .arg("-frames:v").arg("1")
-            .arg("-vf").arg("scale=w='min(320,iw)':h=-2")
-            .arg("-f").arg("image2")
-            .arg("-vcodec").arg("mjpeg")
-            .arg("-q:v").arg("7")
+        cmd.arg("-v")
+            .arg("error")
+            .arg("-nostdin")
+            .arg("-hide_banner")
+            .arg("-ss")
+            .arg(format!("{t:.3}"))
+            .arg("-i")
+            .arg(input.url())
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-vf")
+            .arg("scale=w='min(320,iw)':h=-2")
+            .arg("-f")
+            .arg("image2")
+            .arg("-vcodec")
+            .arg("mjpeg")
+            .arg("-q:v")
+            .arg("7")
             .arg("pipe:1");
         match run_capture(cmd, Duration::from_secs(25), 4 * 1024 * 1024).await {
             Ok(bytes) if bytes.len() > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 => Some(bytes),
@@ -208,20 +239,28 @@ impl MediaEngine {
     pub async fn extract_subtitle(
         &self,
         pool: &SqlitePool,
-        reader: Arc<EncryptedReader>,
+        reader: Arc<MediaSource>,
         stream_index: u32,
     ) -> Option<Vec<u8>> {
         let paths = self.tool_paths(pool).await.ok()?;
         let ffmpeg = paths.ffmpeg?;
-        let _permit = self.job_limit.acquire().await.ok()?;
-        let input = LoopbackInput::start(Arc::clone(&self.storage), reader).await.ok()?;
+        let _permit = self.job_limit.acquire().await?;
+        let input = LoopbackInput::start(Arc::clone(&reader)).await.ok()?;
         let mut cmd = Command::new(ffmpeg);
-        cmd.arg("-v").arg("error").arg("-nostdin").arg("-hide_banner")
-            .arg("-i").arg(input.url())
-            .arg("-map").arg(format!("0:{stream_index}"))
-            .arg("-f").arg("webvtt")
+        cmd.arg("-v")
+            .arg("error")
+            .arg("-nostdin")
+            .arg("-hide_banner")
+            .arg("-i")
+            .arg(input.url())
+            .arg("-map")
+            .arg(format!("0:{stream_index}"))
+            .arg("-f")
+            .arg("webvtt")
             .arg("pipe:1");
-        run_capture(cmd, Duration::from_secs(60), 16 * 1024 * 1024).await.ok()
+        run_capture(cmd, Duration::from_secs(60), 16 * 1024 * 1024)
+            .await
+            .ok()
     }
 
     /// Start an optional on-demand transcode stream (fragmented MP4 over
@@ -229,19 +268,21 @@ impl MediaEngine {
     pub async fn start_transcode(
         &self,
         pool: &SqlitePool,
-        reader: Arc<EncryptedReader>,
+        reader: Arc<MediaSource>,
         opts: TranscodeOptions,
     ) -> Result<TranscodeHandle, AppError> {
         let paths = self.tool_paths(pool).await?;
         let ffmpeg = paths.ffmpeg.ok_or_else(|| {
-            AppError::Conflict("FFmpeg is not available on this server; transcoding is disabled.".into())
+            AppError::Conflict(
+                "FFmpeg is not available on this server; transcoding is disabled.".into(),
+            )
         })?;
         let permit = self
             .job_limit
             .acquire()
             .await
-            .map_err(|_| AppError::internal("transcode limiter closed", "permit error"))?;
-        let input = LoopbackInput::start(Arc::clone(&self.storage), reader).await?;
+            .ok_or_else(|| AppError::internal("transcode limiter closed", "permit error"))?;
+        let input = LoopbackInput::start(Arc::clone(&reader)).await?;
         let start = if opts.start_secs.is_finite() && opts.start_secs > 0.0 {
             opts.start_secs.min(86400.0)
         } else {
@@ -256,25 +297,43 @@ impl MediaEngine {
             None => "0:a:0".to_string(),
         };
         let mut cmd = Command::new(ffmpeg);
-        cmd.arg("-v").arg("error").arg("-nostdin").arg("-hide_banner");
+        cmd.arg("-v")
+            .arg("error")
+            .arg("-nostdin")
+            .arg("-hide_banner");
         if start > 0.0 {
             cmd.arg("-ss").arg(format!("{start:.3}"));
         }
-        cmd.arg("-i").arg(input.url())
-            .arg("-map").arg("0:v:0?")
-            .arg("-map").arg(format!("{audio_map}?"))
-            .arg("-sn").arg("-dn")
-            .arg("-c:v").arg("libx264")
-            .arg("-preset").arg(preset)
-            .arg("-crf").arg(crf.to_string())
-            .arg("-threads").arg(threads.to_string())
-            .arg("-pix_fmt").arg("yuv420p")
-            .arg("-vf").arg(format!("scale=-2:'min({max_height},ih)'"))
-            .arg("-c:a").arg("aac")
-            .arg("-b:a").arg("128k")
-            .arg("-ac").arg("2")
-            .arg("-movflags").arg("frag_keyframe+empty_moov+default_base_moof")
-            .arg("-f").arg("mp4")
+        cmd.arg("-i")
+            .arg(input.url())
+            .arg("-map")
+            .arg("0:v:0?")
+            .arg("-map")
+            .arg(format!("{audio_map}?"))
+            .arg("-sn")
+            .arg("-dn")
+            .arg("-c:v")
+            .arg("libx264")
+            .arg("-preset")
+            .arg(preset)
+            .arg("-crf")
+            .arg(crf.to_string())
+            .arg("-threads")
+            .arg(threads.to_string())
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-vf")
+            .arg(format!("scale=-2:'min({max_height},ih)'"))
+            .arg("-c:a")
+            .arg("aac")
+            .arg("-b:a")
+            .arg("128k")
+            .arg("-ac")
+            .arg("2")
+            .arg("-movflags")
+            .arg("frag_keyframe+empty_moov+default_base_moof")
+            .arg("-f")
+            .arg("mp4")
             .arg("pipe:1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -339,12 +398,18 @@ fn is_executable(path: &Path) -> bool {
 /// Run a short-lived media command with bounded stdout capture, no stdin,
 /// discarded stderr, and a hard timeout. On timeout or limit violation the child
 /// is killed via kill_on_drop.
-async fn run_capture(mut cmd: Command, timeout: Duration, max_stdout: usize) -> Result<Vec<u8>, AppError> {
+async fn run_capture(
+    mut cmd: Command,
+    timeout: Duration,
+    max_stdout: usize,
+) -> Result<Vec<u8>, AppError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| AppError::internal("spawn media process", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::internal("spawn media process", e))?;
     let mut stdout = child
         .stdout
         .take()
@@ -361,7 +426,10 @@ async fn run_capture(mut cmd: Command, timeout: Duration, max_stdout: usize) -> 
                 break;
             }
             if out.len() + n > max_stdout {
-                return Err(AppError::internal("media process output limit", "output exceeded bound"));
+                return Err(AppError::internal(
+                    "media process output limit",
+                    "output exceeded bound",
+                ));
             }
             out.extend_from_slice(&buf[..n]);
         }
@@ -383,8 +451,7 @@ async fn run_capture(mut cmd: Command, timeout: Duration, max_stdout: usize) -> 
 
 struct LoopbackState {
     token: String,
-    storage: Arc<StorageManager>,
-    reader: Arc<EncryptedReader>,
+    reader: Arc<MediaSource>,
 }
 
 /// Job-scoped plaintext loopback HTTP server. Bound only to 127.0.0.1 on an
@@ -396,11 +463,10 @@ pub struct LoopbackInput {
 }
 
 impl LoopbackInput {
-    pub async fn start(storage: Arc<StorageManager>, reader: Arc<EncryptedReader>) -> Result<Self, AppError> {
+    pub async fn start(reader: Arc<MediaSource>) -> Result<Self, AppError> {
         let token = random_hex(32)?;
         let state = Arc::new(LoopbackState {
             token: token.clone(),
-            storage,
             reader,
         });
         let app = Router::new()
@@ -475,12 +541,7 @@ async fn loopback_get(
         },
         None => (StatusCode::OK, 0, total, None),
     };
-    let stream = plaintext_range_stream(
-        Arc::clone(&state.storage),
-        Arc::clone(&state.reader),
-        start,
-        len,
-    );
+    let stream = source_range_stream(Arc::clone(&state.reader), start, len);
     let mut resp = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -490,10 +551,9 @@ async fn loopback_get(
     if let Some(cr) = content_range {
         resp = resp.header(header::CONTENT_RANGE, cr);
     }
-    if let Some(v) = resp.body(Body::from_stream(stream)).ok() {
-        v
-    } else {
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    match resp.body(Body::from_stream(stream)) {
+        Ok(response) => response,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

@@ -1,62 +1,115 @@
 # amo-vault — Task Tracker
 
-Status legend: `[x]` completed and verified, `[~]` in progress, `[ ]` pending.
-Only tasks with executed verification are marked `[x]`.
+Status legend: `[x]` completed and verified by an executed check, `[~]` implemented but
+verification is partial, `[ ]` not done.
 
-## Phase 0 — Environment & Project Setup
-- [x] Inspect hardware, OS, RAM, disk, and available tools (Ubuntu 24.04 aarch64, 7 vCPU, ~2.8 GiB available RAM, 26 GB free)
-- [x] Create project-local toolchain area (`.tools/`, gitignored) without modifying system directories
-- [x] Write initial architecture, security, encryption-format documentation
-- [x] Create `TASKS.md`
+Last verification run: 2026-12-15, Ubuntu 24.04 aarch64 (7 vCPU), native ARM64 — **not**
+Raspberry Pi 4 hardware.
+
+## Verification summary (all executed)
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | clean |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 8 in-place = **33 passed** |
+| `cargo build --release` | success |
+| `npx tsc --noEmit` | clean (strict, `noUncheckedIndexedAccess`) |
+| `npx eslint . --ext .ts,.tsx --max-warnings 0` | clean |
+| `npm test` (Vitest) | **43 passed** |
+| `npm run build` | success (CSS 81.38 kB, JS 1,059.60 kB) |
+| Live instance on `0.0.0.0:8080` | health, SPA, scan, encrypt, decrypt, range stream, verify all checked |
+
+## Phase 0 — Environment & Setup
+- [x] Inspect hardware, OS, RAM, disk, available tools
+- [x] Project-local toolchain area (`.tools/`, gitignored); no system modification
+- [x] `TASKS.md`, architecture, security and format documentation
 
 ## Phase 1 — Encryption Engine & Key Management
-- [x] Design versioned chunked encryption format (`ENCRYPTION_FORMAT.md`)
-- [ ] Implement libsodium wrapper: Argon2id, XChaCha20-Poly1305, secure random, subkey derivation
-- [ ] Implement master key / recovery key wrapping, password change, rotation
-- [ ] Implement encrypted names and recovery-key generation
-- [ ] Cryptography automated tests (all executed)
-- [ ] Key rotation, recovery, backup/restore metadata tests
+- [x] libsodium wrapper: Argon2id, XChaCha20-Poly1305, CSPRNG, subkey derivation
+- [x] Master key / recovery key wrapping, password change, rotation (DEK re-wrap, no media re-encryption)
+- [x] Encrypted names bound to row id; encrypted physical paths
+- [x] Cryptography tests (executed)
+- [x] Key rotation, recovery, metadata backup/import tests (executed)
+- [x] Zeroization of keys, plaintext buffers and password strings
 
 ## Phase 2 — Encrypted Storage Engine
-- [ ] Versioned header parser/writer and chunk addressing
-- [ ] Streaming encrypted writer and random-access reader
-- [ ] Bounded chunk cache and concurrency semaphore
-- [ ] Atomic file operations, staging, fsync, cleanup, reconciliation
-- [ ] Storage tests: interrupted upload, resumable parts, crash recovery, concurrency, consistency
+- [x] Versioned header parser/writer, chunk addressing, AAD binds file id + index + version
+- [x] Streaming encrypted writer, random-access reader, bounded chunk cache
+- [x] Bounded concurrency (stream + conversion semaphores)
+- [x] Atomic file ops: staging, fsync, atomic rename (`RENAME_NOREPLACE`), cleanup, reconciliation
+- [x] Storage tests: interrupted upload, resumable parts, crash recovery, consistency (executed)
+- [x] Tamper / truncation / chunk reordering detection (executed)
 
 ## Phase 3 — Database, Auth & API
-- [ ] SQLx migrations (all required tables, indexes, constraints)
-- [ ] Setup, login, sessions, logout, revocation, CSRF, rate limiting
-- [ ] Password change, recovery reset, master key rotation, metadata backup
-- [ ] Media/folder management, search, favorites, playback history/positions
-- [ ] Resumable chunked upload API
-- [ ] Storage consistency check + settings API
-- [ ] Authenticated streaming with HTTP Range, bounded cache, cancellation
-- [ ] Range/seek/concurrent streaming/interrupted connection tests
+- [x] SQLx migrations (all tables, indexes, constraints; in-place + library schema)
+- [x] Setup, login, sessions, logout, revocation, CSRF, rate limiting, lockout
+- [x] Password change, recovery reset, master key rotation, metadata backup/import
+- [x] Media/folder management, search, favorites, playback history/positions
+- [x] Resumable chunked upload API (legacy storage + direct-to-library)
+- [x] Storage consistency check + settings API
+- [x] Authenticated streaming with HTTP Range, bounded cache, cancellation
+- [x] Range/seek/concurrent streaming/interrupted connection tests (executed)
 
-## Phase 4 — Media Processing
-- [ ] FFprobe metadata extraction through bounded plaintext stream (no plaintext files)
-- [ ] Encrypted thumbnail storage and on-demand generation
-- [ ] Subtitle listing + SRT→WebVTT conversion + embedded track extraction
-- [ ] Optional on-demand FFmpeg transcoding (configurable, disabled by default)
+## Phase 4 — In-place encryption (core product requirement)
+- [x] External libraries: add/remove, path validation, overlap and symlink rejection
+- [x] Read-only scanner: no symlink following, bounded depth/entries, idempotent upsert, missing marking
+- [x] Filesystem capability allowlist + free-space preflight
+- [x] Journaled in-place conversion (encrypt and decrypt), durable scratch copy, header last/first
+- [x] Crash recovery at startup and on unlock; idempotent replay; failure keeps evidence
+- [x] Cancellation only before the first modified byte
+- [x] Per-file state machine surfaced to the UI (`plaintext`/`encrypting`/`encrypted`/`decrypting`)
+- [x] Physical rename/move/delete for library files with containment checks
+- [x] Upload directly into a library with atomic no-replace finalize
+- [x] In-place functional tests: round trip, ranges, integrity, crash recovery, path safety, scan, upload (executed)
 
-## Phase 5 — Frontend
-- [ ] React + TypeScript + Vite + Tailwind + shadcn-style components + Lucide
-- [ ] Login / first-run setup / recovery-key backup screen
-- [ ] Home, Movies, TV Shows, Videos, Music, Photos, Files, Favorites, Recently Played, Uploads, Settings
-- [ ] Drag-and-drop resumable upload manager with progress
-- [ ] Video.js player with resume, subtitles, audio track selection, previews, PiP, keyboard shortcuts, fallback transcode
-- [ ] Audio player, photo lightbox, file details, bulk operations, search/filter
-- [ ] Responsive desktop/mobile navigation and touch controls
-- [ ] Settings: security, recovery, storage, streaming buffer, chunk size, transcoding, network, sessions, theme, about
-- [ ] Frontend automated tests (auth, files, uploads, player, playback persistence, mobile)
+## Phase 5 — Media Processing
+- [~] FFprobe metadata through the bounded plaintext loopback (code + parser tests executed)
+- [~] Encrypted thumbnails and previews (code paths present, unit-tested parser)
+- [~] Subtitle listing, SRT→WebVTT conversion (unit-tested), embedded track extraction
+- [~] Optional on-demand transcoding with fallback (code + UI present)
+- **Not verified end to end: FFmpeg/FFprobe are not installed in this environment.**
+  Probe, thumbnail, subtitle extraction and transcode have not been executed against a
+  real binary. The UI correctly reports them as unavailable.
 
-## Phase 6 — Deployment, Benchmarks & Documentation
-- [ ] systemd unit, install/update/uninstall/backup/restore scripts (idempotent, dedicated service user)
-- [ ] Native ARM64 compatibility verification
-- [ ] Benchmarks: RAM, CPU, streaming throughput
-- [ ] Resource optimizations applied and measured
-- [ ] Final docs: README, ARCHITECTURE, SECURITY, ENCRYPTION_FORMAT, INSTALLATION, BACKUP_RESTORE, DEVELOPMENT, API
+## Phase 6 — Frontend
+- [x] React 18 + TS strict + Vite 5 + Tailwind 3 + shadcn-style primitives + Lucide
+- [x] Setup / lock / login / recovery-key acknowledgement screens
+- [x] Home, Movies, TV Shows, Videos, Music, Photos, Files, Favorites, Recently Played, Uploads, Libraries, Encryption, Settings
+- [x] Drag-and-drop resumable upload manager with per-file progress and pause/resume
+- [x] Video.js player: resume, subtitles, PiP, speed, keyboard + touch, progress reporting, error panel, transcode fallback
+- [x] File manager: grid/list, breadcrumbs, search, sort, multi-select, context menus, bulk ops
+- [x] Library management UI with live scan progress; encryption controls with progress and cancel
+- [x] Responsive desktop/mobile navigation, dark-first theme with optional light
+- [x] Settings: security, key version, recovery, theme, streaming/storage, transcoding, storage health, sessions, about
+- [x] Frontend tests (43, executed): utils, API client, UI primitives, auth flows
 
-## Known Limitations (tracked honestly; updated as work proceeds)
-- None recorded yet.
+## Phase 7 — Deployment & Documentation
+- [x] Hardened systemd unit (unprivileged user, `ProtectSystem=strict`, empty caps, syscall filter)
+- [x] Idempotent `install.sh`, `uninstall.sh`, `backup.sh`, `restore.sh`
+- [x] README, INSTALLATION, BACKUP_RESTORE, DEVELOPMENT, API, ARCHITECTURE, SECURITY, ENCRYPTION_FORMAT
+- [x] Live test instance on `0.0.0.0:8080` with real functional checks
+- [ ] Benchmarks on Raspberry Pi 4 hardware (not available here)
+- [ ] TLS reverse proxy exercised with a real certificate
+
+## Known Limitations (honest)
+
+- **FFmpeg features unverified.** No `ffmpeg`/`ffprobe` binary is available in this
+  environment, so probe, thumbnails, previews, subtitle extraction and transcoding have
+  not been run against real media. Everything else is verified.
+- **ARM64 native only.** All tests ran on aarch64 Ubuntu 24.04 (7 vCPU, ~7 GiB RAM).
+  Raspberry Pi 4 performance and thermal behaviour are unmeasured.
+- **Metadata is not hidden.** File sizes, mtimes, inode numbers, the folder graph, and
+  technical media metadata (duration, codecs, dimensions) remain observable on disk and
+  in the database. Contents, filenames and folder names are encrypted. See SECURITY.md.
+- **Search is metadata-only.** Because names are encrypted at rest, full-text search
+  cannot be done server-side over ciphertext without leaking a search index; the current
+  search filters the decrypted listing for the authenticated caller.
+- **Physical filenames stay readable by default.** In-place encryption does not rename
+  files (that would break your existing media layout). Enabling `encrypt_names` on a
+  library makes *new uploads* use opaque `amo_<id><ext>` names; existing files keep their
+  original names.
+- **No secure erase.** Deleting a file unlinks it; flash wear-levelling means physical
+  remnants cannot be guaranteed gone.
+- **Single-writer assumption.** One server process per data directory. There is no
+  distributed locking across machines.
