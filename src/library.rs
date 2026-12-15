@@ -277,9 +277,15 @@ pub async fn list_folder_file_rows_scoped(
                 .await?
         }
         (None, None) => {
-            sqlx::query(&format!("{FILE_SELECT_SQL} WHERE f.folder_id IS NULL AND f.library_id IS NULL ORDER BY f.created_at DESC"))
-                .fetch_all(pool)
-                .await?
+            // The root listing shows every top-level entry of every library:
+            // library-backed files live in a library root with `folder_id`
+            // NULL, so filtering on `library_id IS NULL` (as this used to)
+            // hid every file that was not part of a subfolder.
+            sqlx::query(&format!(
+                "{FILE_SELECT_SQL} WHERE f.folder_id IS NULL ORDER BY f.created_at DESC"
+            ))
+            .fetch_all(pool)
+            .await?
         }
     };
     rows.iter().map(FileRow::from_row).collect()
@@ -510,7 +516,10 @@ pub async fn list_child_folders_scoped(
                 .await?
         }
         (None, None) => {
-            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at, library_id, encryption_state, missing FROM folders WHERE parent_id IS NULL AND library_id IS NULL ORDER BY created_at ASC")
+            // Same reasoning as the file listing above: a library's top-level
+            // folders have `parent_id` NULL and a non-NULL `library_id`, so the
+            // root listing must include them or whole library trees vanish.
+            sqlx::query("SELECT id, parent_id, name_enc, created_at, updated_at, library_id, encryption_state, missing FROM folders WHERE parent_id IS NULL ORDER BY created_at ASC")
                 .fetch_all(pool)
                 .await?
         }

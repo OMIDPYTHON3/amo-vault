@@ -12,7 +12,7 @@ Raspberry Pi 4 hardware.
 |---|---|
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 9 in-place = **34 passed** |
+| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 10 in-place = **35 passed** |
 | `cargo build --release` | success |
 | `npx tsc --noEmit` | clean (strict, `noUncheckedIndexedAccess`) |
 | `npx eslint . --ext .ts,.tsx --max-warnings 0` | clean |

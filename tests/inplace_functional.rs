@@ -545,6 +545,91 @@ async fn library_root_validation_rejects_unsafe_paths() {
 }
 
 #[tokio::test]
+async fn root_listing_shows_library_files_and_folders() {
+    let fixture = fixture().await;
+    let root = fixture.root.path();
+    write_file(root, "top-level.bin", b"root file");
+    write_file(root, "Shows/episode.bin", b"nested file");
+
+    scan(&fixture).await;
+
+    // Regression: the root listing used to filter on `library_id IS NULL`, so
+    // every file that lived at the root of a library (and every top-level
+    // library folder) was invisible in the Files page even though it had been
+    // indexed and streamed correctly.
+    let root_files = library::list_folder_file_rows(&fixture.state.pool, None)
+        .await
+        .unwrap();
+    let names: Vec<String> = {
+        let master = fixture.state.vault.master_key().unwrap();
+        let mut out = Vec::new();
+        for row in &root_files {
+            out.push(
+                library::decrypt_row_name(&master, "file", &row.id, &row.name_enc)
+                    .await
+                    .unwrap(),
+            );
+        }
+        out
+    };
+    assert!(
+        names.contains(&"top-level.bin".to_string()),
+        "root file missing from the root listing: {names:?}"
+    );
+    assert!(
+        !names.contains(&"episode.bin".to_string()),
+        "nested file leaked into the root listing: {names:?}"
+    );
+
+    let master = fixture.state.vault.master_key().unwrap();
+    let root_folders = library::list_child_folders(&fixture.state.pool, &master, None)
+        .await
+        .unwrap();
+    assert!(
+        root_folders.iter().any(|f| f.name == "Shows"),
+        "top-level library folder missing from the root listing: {:?}",
+        root_folders.iter().map(|f| &f.name).collect::<Vec<_>>()
+    );
+
+    // The nested listing still scopes to the folder's own children.
+    let shows = root_folders.iter().find(|f| f.name == "Shows").unwrap();
+    let nested = library::list_folder_file_rows(&fixture.state.pool, Some(&shows.id))
+        .await
+        .unwrap();
+    assert_eq!(nested.len(), 1, "nested listing should hold one file");
+
+    // A legacy app-managed file (no library) must still appear at the root.
+    sqlx::query(
+        "INSERT INTO files (id, folder_id, name_enc, size_bytes, mime_type, media_kind,
+            storage_id, chunk_size, encrypted_size, format_version, created_at, updated_at,
+            library_id, encryption_state, managed_physical, name_encrypted, missing)
+         VALUES ('legacy0000000000000000000000000', NULL, ?, 3, 'application/octet-stream',
+            'other', 'legacyblob', 16384, 131, 1, 0, 0, NULL, 'encrypted', 1, 0, 0)",
+    )
+    .bind(
+        library::encrypt_row_name(
+            &master,
+            "file",
+            "legacy0000000000000000000000000",
+            "legacy.bin",
+        )
+        .await
+        .unwrap(),
+    )
+    .execute(&fixture.state.pool)
+    .await
+    .unwrap();
+    let with_legacy = library::list_folder_file_rows(&fixture.state.pool, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        with_legacy.len(),
+        root_files.len() + 1,
+        "legacy root file should appear alongside library root files"
+    );
+}
+
+#[tokio::test]
 async fn stored_library_root_is_revalidated_on_use() {
     let fixture = fixture().await;
 
