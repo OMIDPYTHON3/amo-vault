@@ -23,7 +23,31 @@ sudo apt-get install -y nodejs
 subtitle extraction and transcoding report as unavailable in the UI (everything else,
 including streaming and in-place encryption, works fine).
 
-## 2. Build
+## 2. Get a binary
+
+### Option A — prebuilt release (ARM64, recommended for a Pi)
+
+Every `v*` tag is built by GitHub Actions on an aarch64 cross toolchain and
+published as a release asset. The archive mirrors the repository layout, so the
+install script works directly from it.
+
+```bash
+VERSION=0.1.0
+BASE=https://github.com/OMIDPYTHON3/amo-vault/releases/download/v$VERSION
+curl -fLO "$BASE/amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
+curl -fLO "$BASE/amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz.sha256"
+
+sha256sum -c amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz
+cd amo-vault-$VERSION-aarch64-unknown-linux-gnu
+sudo ./deploy/install.sh
+```
+
+The release bundle contains `target/release/amo-vault`, `web/dist/`, `deploy/`,
+the documentation, and a `VERSION` file recording the exact commit it was built
+from. The binary links libsodium and SQLite statically; it needs only glibc.
+
+### Option B — build from source
 
 ```bash
 git clone <your-repo> amo-vault && cd amo-vault
@@ -32,6 +56,14 @@ cd web && npm ci && npm run build && cd ..
 ```
 
 Result: `target/release/amo-vault` and `web/dist/`.
+
+The release workflow lives in `.github/workflows/release-aarch64.yml`. It builds
+the frontend, cross-compiles the server for `aarch64-unknown-linux-gnu`, boots
+the resulting binary under `qemu-user` and checks `/api/health` plus the SPA
+before publishing, so a release is never uploaded without having run.
+
+To publish manually: `git tag v0.1.0 && git push origin v0.1.0`, or run the
+workflow from the Actions tab and pass a tag.
 
 ## 3. Install the service
 

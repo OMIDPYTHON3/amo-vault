@@ -1,0 +1,244 @@
+name: Release (aarch64 Linux)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (defaults to v<Cargo version>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  TARGET: aarch64-unknown-linux-gnu
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build aarch64 binary and bundle
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            libc6-dev-arm64-cross libc6-arm64-cross \
+            qemu-user-static file
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+      - name: Build backend for aarch64
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          PKG_CONFIG_ALLOW_CROSS: "1"
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          file "target/$TARGET/release/amo-vault"
+          ls -lh "target/$TARGET/release/amo-vault"
+
+      - name: Smoke-test the aarch64 binary under qemu-user
+        run: |
+          set -euo pipefail
+          BIN="$PWD/target/$TARGET/release/amo-vault"
+          QEMU="qemu-aarch64-static -L /usr/aarch64-linux-gnu"
+
+          $QEMU "$BIN" --version
+          $QEMU "$BIN" --help > /tmp/help.txt
+          grep -q "AMO_VAULT_DATA_DIR" /tmp/help.txt
+
+          # Actually boot the server and hit the health endpoint. This proves the
+          # released artifact starts, opens SQLite, runs migrations and serves HTTP,
+          # not merely that it links.
+          WORK="$(mktemp -d)"
+          export AMO_VAULT_DATA_DIR="$WORK/data"
+          export AMO_VAULT_STORAGE_DIR="$WORK/storage"
+          export AMO_VAULT_BIND=127.0.0.1:18090
+          export AMO_VAULT_WEB_DIR="$PWD/web/dist"
+          export RUST_LOG=info
+          $QEMU "$BIN" > "$WORK/server.log" 2>&1 &
+          SRV=$!
+          ok=0
+          for _ in $(seq 1 60); do
+            if curl -fsS -m 2 http://127.0.0.1:18090/api/health -o "$WORK/health.json"; then
+              ok=1; break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then
+            echo "server did not become healthy"; cat "$WORK/server.log"; kill $SRV 2>/dev/null || true; exit 1
+          fi
+          cat "$WORK/health.json"; echo
+          python3 - "$WORK/health.json" <<'PY'
+          import json,sys
+          d=json.load(open(sys.argv[1]))
+          assert d["status"]=="ok", d
+          assert d["initialized"] is False, d
+          print("health OK under qemu:", d)
+          PY
+          # The embedded frontend must be served by the same binary.
+          curl -fsS -m 5 http://127.0.0.1:18090/ | head -3
+          curl -fsS -m 5 -o /dev/null -w "SPA deep route -> %{http_code}\n" http://127.0.0.1:18090/settings
+          kill $SRV 2>/dev/null || true
+          wait $SRV 2>/dev/null || true
+          echo "aarch64 binary booted, migrated and served HTTP under qemu-user"
+
+      - name: Determine version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "bundle=amo-vault-${VERSION}-${TARGET}" >> "$GITHUB_OUTPUT"
+          echo "resolved version: $VERSION"
+
+      - name: Package release bundle
+        id: package
+        run: |
+          set -euo pipefail
+          BUNDLE="${{ steps.version.outputs.bundle }}"
+          rm -rf "dist-out" && mkdir -p "dist-out/$BUNDLE/target/release" "dist-out/$BUNDLE/web"
+          install -m 0755 "target/$TARGET/release/amo-vault" "dist-out/$BUNDLE/target/release/amo-vault"
+          cp -a web/dist "dist-out/$BUNDLE/web/dist"
+          cp -a deploy "dist-out/$BUNDLE/deploy"
+          cp -a README.md INSTALLATION.md BACKUP_RESTORE.md SECURITY.md \
+                ARCHITECTURE.md ENCRYPTION_FORMAT.md API.md DEVELOPMENT.md \
+                TASKS.md "dist-out/$BUNDLE/"
+          printf 'amo-vault %s\nbuilt for %s\nbuilt from commit %s\n' \
+            "${{ steps.version.outputs.version }}" "$TARGET" "$GITHUB_SHA" \
+            > "dist-out/$BUNDLE/VERSION"
+          tar -C dist-out -czf "dist-out/$BUNDLE.tar.gz" "$BUNDLE"
+          ( cd dist-out && sha256sum "$BUNDLE.tar.gz" > "$BUNDLE.tar.gz.sha256" )
+          ls -lh dist-out
+          cat "dist-out/$BUNDLE.tar.gz.sha256"
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist-out/*.tar.gz
+            dist-out/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist-out
+
+      - name: Determine tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "publishing release $TAG"
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.tag }}"
+          NOTES="$(cat <<'EOF'
+          Self-hosted encrypted media platform for Linux on ARM64 (aarch64).
+
+          ## What is in this bundle
+
+          ```
+          amo-vault-<version>-aarch64-unknown-linux-gnu/
+            target/release/amo-vault   statically linked Rust server
+            web/dist/                  built frontend, served by the same binary
+            deploy/                    systemd unit + install/uninstall/backup/restore
+            *.md                       documentation
+          ```
+
+          The archive mirrors the repository layout, so `sudo ./deploy/install.sh`
+          works directly from the extracted directory.
+
+          ## Install
+
+          ```bash
+          tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
+          cd amo-vault-*-aarch64-unknown-linux-gnu
+          sudo ./deploy/install.sh
+          ```
+
+          FFmpeg is optional but recommended for thumbnails, previews, subtitles
+          and transcoding:
+
+          ```bash
+          sudo apt-get install -y ffmpeg
+          ```
+
+          ## Verify
+
+          ```bash
+          sha256sum -c amo-vault-*-aarch64-unknown-linux-gnu.tar.gz.sha256
+          ```
+
+          Built from source by GitHub Actions; see `TASKS.md` in the archive for
+          exactly which checks were executed.
+          EOF
+          )"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists, uploading assets with --clobber"
+            gh release upload "$TAG" dist-out/*.tar.gz dist-out/*.sha256 --clobber
+          else
+            gh release create "$TAG" dist-out/*.tar.gz dist-out/*.sha256 \
+              --title "amo-vault $TAG" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi
+          gh release view "$TAG" --json tagName,name,url,assets \
+            --jq '{tag:.tagName,name:.name,url:.url,assets:[.assets[]|{name,size}]}'

@@ -23,9 +23,20 @@ Everything runs locally. There is no account, no telemetry, no outbound network 
 | | |
 |---|---|
 | OS | Linux (tested on Ubuntu 24.04, aarch64 and x86_64) |
-| Runtime deps | `libsodium23` (or a vendored libsodium in `LD_LIBRARY_PATH`) |
+| Runtime deps | glibc only — libsodium and SQLite are linked statically in release builds |
 | Optional | `ffmpeg` + `ffprobe` for thumbnails, previews, subtitle extraction, transcoding |
 | Build deps | Rust 1.80+, Node.js 20+ (frontend only) |
+
+## Prebuilt release (ARM64)
+
+```bash
+curl -fLO https://github.com/OMIDPYTHON3/amo-vault/releases/latest/download/amo-vault-0.1.0-aarch64-unknown-linux-gnu.tar.gz
+tar -xzf amo-vault-0.1.0-aarch64-unknown-linux-gnu.tar.gz
+cd amo-vault-0.1.0-aarch64-unknown-linux-gnu
+sudo ./deploy/install.sh
+```
+
+See [INSTALLATION.md](INSTALLATION.md) for source builds and configuration.
 
 ## Quick start (from source)
 
