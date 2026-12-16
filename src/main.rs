@@ -14,6 +14,14 @@ fn print_help() {
     println!(
         "amo-vault {}\n\n\
 Self-hosted encrypted media vault and streaming server.\n\n\
+Usage:\n  \
+amo-vault                     Start the server (reads configuration from the environment)\n  \
+amo-vault --init [options]    Create the vault and add media libraries, then exit\n  \
+amo-vault --version           Print the version\n\n\
+--init options:\n  \
+--password <value>            Use this password instead of generating one\n  \
+--library <path>              Add a media library (repeatable)\n  \
+--if-needed                   Succeed without changes if the vault already exists\n\n\
 Environment:\n  \
 AMO_VAULT_DATA_DIR      Application data directory (default: ./data)\n  \
 AMO_VAULT_STORAGE_DIR   Initial encrypted storage directory (default: <data>/storage)\n  \
@@ -25,6 +33,113 @@ AMO_VAULT_FFPROBE       Optional ffprobe executable path\n  \
 RUST_LOG                Tracing filter (default: amo_vault=info,tower_http=warn)\n",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+struct InitArgs {
+    password: Option<String>,
+    libraries: Vec<String>,
+    /// When set, an already-initialized vault is not an error: provisioning is
+    /// skipped and the command reports `ALREADY_INITIALIZED=1`. This is what
+    /// makes a re-run of the one-line installer safe without deleting data.
+    if_needed: bool,
+}
+
+/// Parse `--init` arguments.
+fn parse_init_args(args: &[String]) -> Result<InitArgs, String> {
+    let mut password = None;
+    let mut libraries = Vec::new();
+    let mut if_needed = false;
+    let mut iter = args.iter().peekable();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--if-needed" => {
+                if_needed = true;
+            }
+            "--password" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--password needs a value".to_string())?;
+                password = Some(value.clone());
+            }
+            "--library" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--library needs a path".to_string())?;
+                libraries.push(value.clone());
+            }
+            other => {
+                // Accept `--password=value` / `--library=path` too.
+                if let Some(value) = other.strip_prefix("--password=") {
+                    password = Some(value.to_string());
+                } else if let Some(value) = other.strip_prefix("--library=") {
+                    libraries.push(value.to_string());
+                } else {
+                    return Err(format!("unknown option for --init: {other}"));
+                }
+            }
+        }
+    }
+    Ok(InitArgs {
+        password,
+        libraries,
+        if_needed,
+    })
+}
+
+/// `amo-vault --init`: create the vault and libraries without the web UI.
+async fn run_init(args: &[String]) -> i32 {
+    let parsed = match parse_init_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("amo-vault: {message}");
+            eprintln!("Run `amo-vault --help` for usage.");
+            return 2;
+        }
+    };
+    let InitArgs {
+        password,
+        libraries,
+        if_needed,
+    } = parsed;
+    let config = AppConfig::from_env();
+    if let Err(e) = crypto::ensure_init() {
+        eprintln!("amo-vault: failed to initialize libsodium: {e}");
+        return 1;
+    }
+    let state = match build_state(config).await {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!("amo-vault: startup failed: {e}");
+            return 1;
+        }
+    };
+    if if_needed
+        && amo_vault::vault::is_initialized(&state.pool)
+            .await
+            .unwrap_or(false)
+    {
+        println!("ALREADY_INITIALIZED=1");
+        return 0;
+    }
+    match amo_vault::provision::provision(&state, password, &libraries).await {
+        Ok(result) => {
+            // Machine-readable on stdout so the installer can parse it, human
+            // readable for anyone running it by hand.
+            println!("PASSWORD={}", result.password);
+            println!("RECOVERY_KEY={}", result.recovery_key);
+            for library in &result.libraries {
+                println!(
+                    "LIBRARY={}\t{}\t{}\t{}\t{}",
+                    library.name, library.path, library.files, library.folders, library.bytes
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("amo-vault: {e}");
+            1
+        }
+    }
 }
 
 async fn shutdown_signal() {
@@ -90,6 +205,10 @@ async fn main() {
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("amo-vault {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    if let Some(position) = args.iter().position(|a| a == "--init") {
+        let rest: Vec<String> = args[position + 1..].to_vec();
+        std::process::exit(run_init(&rest).await);
     }
 
     let config = AppConfig::from_env();

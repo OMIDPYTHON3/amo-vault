@@ -3,8 +3,9 @@
 Status legend: `[x]` completed and verified by an executed check, `[~]` implemented but
 verification is partial, `[ ]` not done.
 
-Last verification run: 2026-12-15, Ubuntu 24.04 aarch64 (7 vCPU), native ARM64 — **not**
-Raspberry Pi 4 hardware.
+Last verification run: 2026-12-16, Ubuntu 24.04 aarch64 (7 vCPU), native ARM64 — **not**
+Raspberry Pi 4 hardware. Version 0.2.0 adds the one-command installer and
+non-interactive provisioning.
 
 ## Verification summary (all executed)
 
@@ -12,7 +13,7 @@ Raspberry Pi 4 hardware.
 |---|---|
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 10 in-place = **35 passed** |
+| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 13 in-place = **38 passed** |
 | `cargo build --release` | success |
 | `npx tsc --noEmit` | clean (strict, `noUncheckedIndexedAccess`) |
 | `npx eslint . --ext .ts,.tsx --max-warnings 0` | clean |
@@ -20,6 +21,7 @@ Raspberry Pi 4 hardware.
 | `npm run build` | success (CSS 81.38 kB, JS 1,059.60 kB) |
 | Live instance on `0.0.0.0:8080` | health, SPA, scan, encrypt, decrypt, range stream, verify all checked |
 | FFmpeg paths (real binaries) | probe, poster, preview frame, subtitle→VTT, transcode all executed |
+| `install.sh` end-to-end | extracted bundle → install → systemd-less start → login with the printed password → files listed → SPA served → re-run keeps password and data → uninstall/reinstall |
 
 ## Phase 0 — Environment & Setup
 - [x] Inspect hardware, OS, RAM, disk, available tools
@@ -91,6 +93,9 @@ Raspberry Pi 4 hardware.
 
 ## Phase 7 — Deployment & Documentation
 - [x] Hardened systemd unit (unprivileged user, `ProtectSystem=strict`, empty caps, syscall filter)
+- [x] One-command installer (`install.sh`): binary + frontend, service, vault provisioning with a generated password, library scan, printed URL/password/recovery key
+- [x] Non-interactive provisioning (`amo-vault --init [--if-needed]`) with a machine-readable summary
+- [x] Idempotent re-runs: upgrades the binary, never resets the password, recovery key or media
 - [x] Idempotent `install.sh`, `uninstall.sh`, `backup.sh`, `restore.sh`
 - [x] README, INSTALLATION, BACKUP_RESTORE, DEVELOPMENT, API, ARCHITECTURE, SECURITY, ENCRYPTION_FORMAT
 - [x] Live test instance on `0.0.0.0:8080` with real functional checks
@@ -120,3 +125,11 @@ Raspberry Pi 4 hardware.
   remnants cannot be guaranteed gone.
 - **Single-writer assumption.** One server process per data directory. There is no
   distributed locking across machines.
+- **The release is private, so the one-line `curl | bash` does not work from an
+  unauthenticated shell.** The installer downloads the bundle itself when run outside a
+  checkout (via the GitHub API, honouring `GITHUB_TOKEN`/`GH_TOKEN` or a `gh` login), and
+  the bundle ships `install.sh` so the normal path is extract + `sudo ./install.sh`.
+  Making the repository public would enable a true single-line install.
+- **Generated passwords are shown once.** The installer prints the password and the
+  recovery key to the terminal; it does not write them to a file, so if you close the
+  terminal without saving them you must sign in with the recovery key and set a new one.

@@ -135,6 +135,7 @@ jobs:
           install -m 0755 "target/$TARGET/release/amo-vault" "dist-out/$BUNDLE/target/release/amo-vault"
           cp -a web/dist "dist-out/$BUNDLE/web/dist"
           cp -a deploy "dist-out/$BUNDLE/deploy"
+          install -m 0755 install.sh "dist-out/$BUNDLE/install.sh"
           cp -a README.md INSTALLATION.md BACKUP_RESTORE.md SECURITY.md \
                 ARCHITECTURE.md ENCRYPTION_FORMAT.md API.md DEVELOPMENT.md \
                 TASKS.md "dist-out/$BUNDLE/"
@@ -197,22 +198,28 @@ jobs:
 
           ```
           amo-vault-<version>-aarch64-unknown-linux-gnu/
+            install.sh                 one-command installer
             target/release/amo-vault   statically linked Rust server
             web/dist/                  built frontend, served by the same binary
-            deploy/                    systemd unit + install/uninstall/backup/restore
+            deploy/                    systemd unit + uninstall/backup/restore
             *.md                       documentation
           ```
 
-          The archive mirrors the repository layout, so `sudo ./deploy/install.sh`
-          works directly from the extracted directory.
-
           ## Install
+
+          One command, no configuration:
 
           ```bash
           tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
           cd amo-vault-*-aarch64-unknown-linux-gnu
-          sudo ./deploy/install.sh
+          sudo ./install.sh --library /path/to/your/media
           ```
+
+          The installer downloads nothing when it runs from this bundle. It
+          installs a hardened systemd service, creates the vault with a generated
+          password, indexes your media folder, starts the server and prints the
+          address and password. Re-running it upgrades in place and never resets
+          the password or touches your media.
 
           FFmpeg is optional but recommended for thumbnails, previews, subtitles
           and transcoding:

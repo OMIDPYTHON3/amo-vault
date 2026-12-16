@@ -17,6 +17,7 @@ pub mod media;
 pub mod media_open;
 pub mod models;
 pub mod pipeline;
+pub mod provision;
 pub mod secret;
 pub mod state;
 pub mod storage;

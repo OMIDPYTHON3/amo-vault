@@ -4,6 +4,7 @@
 web/node_modules/
 web/dist/
 target/
+dist-out/
 data/
 *.log
 .env

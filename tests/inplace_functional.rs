@@ -1004,3 +1004,107 @@ async fn call(
         bytes,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Non-interactive provisioning (the one-line installer's backend)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn provision_creates_a_usable_vault_and_scans_libraries() {
+    let data = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let config = AppConfig::for_tests(data.path().to_path_buf(), storage.path().to_path_buf());
+    let state = build_state(config).await.unwrap();
+
+    write_file(root.path(), "movie.bin", &payload(4096));
+    write_file(root.path(), "Shows/episode.bin", &payload(1024));
+
+    let result =
+        amo_vault::provision::provision(&state, None, &[root.path().to_string_lossy().to_string()])
+            .await
+            .unwrap();
+
+    // A password was generated and is long enough to satisfy the policy.
+    assert!(result.password.len() >= 12, "generated password too short");
+    assert!(
+        amo_vault::models::validate_password(&amo_vault::models::SecretString::new(
+            result.password.clone()
+        ))
+        .is_ok(),
+        "generated password failed validation"
+    );
+    // The recovery key has the documented shape.
+    assert!(
+        result.recovery_key.starts_with("AMOV1-"),
+        "unexpected recovery key: {}",
+        result.recovery_key
+    );
+    // The library was scanned, not merely registered.
+    assert_eq!(result.libraries.len(), 1);
+    assert_eq!(result.libraries[0].files, 2);
+    assert_eq!(result.libraries[0].folders, 1);
+
+    // The vault is initialized and unlocked, and the printed password works.
+    assert!(amo_vault::vault::is_initialized(&state.pool).await.unwrap());
+    assert!(state.vault.is_unlocked());
+
+    // The generated password really unlocks a fresh process's state.
+    let config2 = AppConfig::for_tests(data.path().to_path_buf(), storage.path().to_path_buf());
+    let state2 = build_state(config2).await.unwrap();
+    assert!(!state2.vault.is_unlocked(), "new state must start locked");
+    let secret = amo_vault::models::SecretString::new(result.password.clone());
+    amo_vault::vault::unlock_with_password(&state2.pool, &state2.vault, &secret)
+        .await
+        .expect("generated password did not unlock the vault");
+
+    // A second run must refuse instead of resetting the password.
+    let again = amo_vault::provision::provision(&state2, None, &[]).await;
+    assert!(
+        matches!(again, Err(AppError::Conflict(_))),
+        "second provision should have been refused: {:?}",
+        again.err()
+    );
+}
+
+#[tokio::test]
+async fn provision_accepts_an_explicit_password() {
+    let data = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let config = AppConfig::for_tests(data.path().to_path_buf(), storage.path().to_path_buf());
+    let state = build_state(config).await.unwrap();
+
+    let chosen = "installer-chosen-password-1".to_string();
+    let result = amo_vault::provision::provision(&state, Some(chosen.clone()), &[])
+        .await
+        .unwrap();
+    assert_eq!(result.password, chosen);
+    assert!(result.libraries.is_empty());
+
+    let config2 = AppConfig::for_tests(data.path().to_path_buf(), storage.path().to_path_buf());
+    let state2 = build_state(config2).await.unwrap();
+    amo_vault::vault::unlock_with_password(
+        &state2.pool,
+        &state2.vault,
+        &amo_vault::models::SecretString::new(chosen),
+    )
+    .await
+    .unwrap();
+}
+
+#[test]
+fn generated_passwords_are_unique_and_readable() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..64 {
+        let password = amo_vault::provision::generate_password().unwrap();
+        // No characters that are easy to confuse when read off a terminal.
+        for bad in ['0', 'O', 'o', '1', 'l', 'I'] {
+            assert!(
+                !password.contains(bad),
+                "generated password contains ambiguous character {bad}: {password}"
+            );
+        }
+        assert_eq!(password.chars().filter(|c| *c == '-').count(), 3);
+        assert!(seen.insert(password), "generated a duplicate password");
+    }
+}

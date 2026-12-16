@@ -1,7 +1,26 @@
 # Installation
 
-Two supported paths: a systemd install from source (`deploy/install.sh`), or a manual
-run for testing. Both assume Linux.
+**The fast path is one command.** Download the release bundle, extract it, run
+`install.sh`. It installs the service, creates the vault with a generated password,
+indexes your media folder, starts everything and prints the URL and password.
+
+```bash
+tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
+cd amo-vault-*-aarch64-unknown-linux-gnu
+sudo ./install.sh --library /path/to/your/media
+```
+
+That is the entire install; the rest of this document is for custom setups, source
+builds, and operations. Both paths assume Linux.
+
+| What the installer does | Path |
+|---|---|
+| binary | `/opt/amo-vault/bin/amo-vault` |
+| frontend | `/opt/amo-vault/web/dist` |
+| database + keys | `/var/lib/amo-vault/data` |
+| app-managed blobs | `/var/lib/amo-vault/storage` |
+| configuration | `/etc/amo-vault/amo-vault.env` (created once) |
+| service | `amo-vault.service` (systemd, unprivileged user, hardened) |
 
 ---
 
@@ -28,24 +47,37 @@ including streaming and in-place encryption, works fine).
 ### Option A — prebuilt release (ARM64, recommended for a Pi)
 
 Every `v*` tag is built by GitHub Actions on an aarch64 cross toolchain and
-published as a release asset. The archive mirrors the repository layout, so the
-install script works directly from it.
+published as a release asset. The archive mirrors the repository layout and
+contains `install.sh` at its root, so installing is a single command.
+
+The repository is private, so a bare `curl` cannot read the release. Either
+download the asset from the release page in a browser, or use the GitHub CLI:
 
 ```bash
-VERSION=0.1.0
-BASE=https://github.com/OMIDPYTHON3/amo-vault/releases/download/v$VERSION
-curl -fLO "$BASE/amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz"
-curl -fLO "$BASE/amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz.sha256"
+gh release download v0.2.0 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
+sha256sum -c amo-vault-*-aarch64-unknown-linux-gnu.tar.gz.sha256
 
-sha256sum -c amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf amo-vault-$VERSION-aarch64-unknown-linux-gnu.tar.gz
-cd amo-vault-$VERSION-aarch64-unknown-linux-gnu
-sudo ./deploy/install.sh
+tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
+cd amo-vault-*-aarch64-unknown-linux-gnu
+sudo ./install.sh --library /srv/media
 ```
 
-The release bundle contains `target/release/amo-vault`, `web/dist/`, `deploy/`,
-the documentation, and a `VERSION` file recording the exact commit it was built
-from. The binary links libsodium and SQLite statically; it needs only glibc.
+Without `gh`, the same download through the API:
+
+```bash
+REPO=OMIDPYTHON3/amo-vault
+TAG=v0.2.0
+export GITHUB_TOKEN=...            # token with read access to the repo
+ASSET_ID=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+  "https://api.github.com/repos/$REPO/releases/tags/$TAG" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);print(next(a['id'] for a in d['assets'] if a['name'].endswith('.tar.gz')))")
+curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/octet-stream" \
+  -o amo-vault.tar.gz "https://api.github.com/repos/$REPO/releases/assets/$ASSET_ID"
+```
+
+The bundle contains `install.sh`, `target/release/amo-vault`, `web/dist/`,
+`deploy/`, the documentation, and a `VERSION` file recording the exact commit it
+was built from. The binary links libsodium and SQLite statically; it needs only glibc.
 
 ### Option B — build from source
 
@@ -62,27 +94,40 @@ the frontend, cross-compiles the server for `aarch64-unknown-linux-gnu`, boots
 the resulting binary under `qemu-user` and checks `/api/health` plus the SPA
 before publishing, so a release is never uploaded without having run.
 
-To publish manually: `git tag v0.1.0 && git push origin v0.1.0`, or run the
+To publish manually: `git tag v0.2.0 && git push origin v0.2.0`, or run the
 workflow from the Actions tab and pass a tag.
 
 ## 3. Install the service
 
 ```bash
-sudo ./deploy/install.sh
+sudo ./install.sh --library /srv/media
 ```
 
-It creates:
+`deploy/install.sh` is kept as a thin wrapper around the same script, so older
+instructions and scripts that call it keep working.
 
-| Path | Purpose |
+| Flag | Effect |
 |---|---|
-| `/opt/amo-vault/bin/amo-vault` | binary |
-| `/opt/amo-vault/web/dist` | frontend |
-| `/var/lib/amo-vault/data` | SQLite database, key slots, storage pointer |
-| `/var/lib/amo-vault/storage` | app-managed encrypted blobs |
-| `/etc/amo-vault/amo-vault.env` | configuration (created once, then left alone) |
+| `--library DIR` | media folder to index; repeatable. Created if missing. Default `/srv/amo-vault/media` |
+| `--port PORT` | listen port (default `8090`) |
+| `--bind ADDR` | listen address (default `0.0.0.0` so a phone on the LAN can reach it; use `127.0.0.1` behind a TLS proxy) |
+| `--password VALUE` | use this vault password instead of a generated one |
+| `--version VER` | release to fetch when the script downloads its own bundle |
+| `--from-file PATH` | install from a local bundle instead of downloading |
+| `--no-systemd` | install files only and run the server in the background |
+| `--uninstall [--purge]` | remove program files; `--purge` also deletes database, keys and app storage |
 
-and a hardened `amo-vault.service`. Re-running the script upgrades the binary and
-frontend without touching data or configuration.
+What it does, in order: create the service user and directories, install the binary and
+frontend, write the config once, provision the vault (`--init --if-needed`), scan the
+libraries, install and start the systemd unit, wait for `/api/health`, then print the
+address, password and recovery key.
+
+Re-running it is safe and is the upgrade path: the binary and frontend are replaced,
+data and configuration are untouched, and an existing vault is **never** re-provisioned,
+so the password and recovery key do not change.
+
+If systemd is not available the script still installs, starts the server in the
+background with `nohup`, and prints the PID file and log path.
 
 ## 4. Configuration
 
@@ -106,7 +151,14 @@ Libraries are ordinary directories on your disk. Two rules:
 
 1. The service user needs **read + write** access to any library you plan to encrypt
    in place; read-only access is enough for browsing and streaming plaintext files.
-2. Under `ProtectSystem=strict`, the path must be allow-listed:
+2. Under `ProtectSystem=strict`, the path must be allow-listed.
+
+`install.sh` does both for the folders you pass with `--library`: it `chown`s them to
+the service user and writes a drop-in at
+`/etc/systemd/system/amo-vault.service.d/50-media.conf` containing the
+`ReadWritePaths` entries, then reloads systemd.
+
+To add a library later, re-run the installer with all your folders, or add it by hand:
 
 ```bash
 sudo systemctl edit amo-vault
@@ -183,10 +235,29 @@ the API — but a network eavesdropper still can.
 
 ## 7. First run
 
-1. Open the URL. The setup screen asks for a password.
-2. **Write down the recovery key.** It is shown once and is the only way back in if you
-   forget the password. It is never stored in plaintext and cannot be re-displayed.
-3. Add a library, scan it, and play something.
+If you used `install.sh`, the vault already exists: open the printed URL and sign in
+with the printed password. **Write down the recovery key it printed** — it is shown
+once and is the only way back in if you forget the password. It is never stored in
+plaintext and cannot be re-displayed.
+
+If you installed without provisioning (manual run, or `--no-systemd` on a host where
+provisioning was skipped), the setup screen asks you to create a password instead.
+
+Either way, add or confirm a library, scan it, and play something.
+
+### Non-interactive provisioning
+
+`install.sh` uses this; it is also useful for scripted installs:
+
+```bash
+amo-vault --init --library /srv/media            # generated password, printed once
+amo-vault --init --password 'my long passphrase' --library /srv/media
+amo-vault --init --if-needed                     # no-op if a vault already exists
+```
+
+It prints machine-readable lines on stdout (`PASSWORD=`, `RECOVERY_KEY=`,
+`LIBRARY=name<TAB>path<TAB>files<TAB>folders<TAB>bytes`) and refuses to run twice
+unless `--if-needed` is passed, so it can never silently replace a password.
 
 ## 8. Operations
 
@@ -202,6 +273,9 @@ Backups: see [BACKUP_RESTORE.md](BACKUP_RESTORE.md).
 
 | Symptom | Cause / fix |
 |---|---|
+| `install.sh` stops with "prebuilt binaries are aarch64" | the release is ARM64 only; build from source on x86_64 |
+| Installer says "FFmpeg is not installed" | optional: `sudo apt-get install -y ffmpeg && sudo systemctl restart amo-vault` |
+| Lost the generated password | sign in with the recovery key on the unlock screen, then set a new password |
 | `409 Filesystem is not supported for in-place conversion` | library is on an unsupported FS; move it or keep files plaintext |
 | `409 The file changed since it was scanned` | file was modified outside the app; re-scan |
 | Thumbnails/previews missing, Settings shows FFmpeg unavailable | install `ffmpeg` or set `AMO_VAULT_FFMPEG`/`AMO_VAULT_FFPROBE` |

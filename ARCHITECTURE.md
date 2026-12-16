@@ -277,14 +277,19 @@ Every visible control maps to a real backend feature.
 
 ## 10. Deployment
 
-Native build on Ubuntu 24.04 ARM64/x86_64. `deploy/install.sh` installs runtime/build
-packages on a real host (Rust, Node, FFmpeg, libsodium, build essentials as needed), builds
-the backend/frontend, creates a dedicated `amo-vault` system user and data directories,
-installs the binary, web assets, environment file, and systemd unit (running as the
-dedicated user, hardened with `NoNewPrivileges`, `ProtectSystem`, `PrivateTmp`,
-`ReadWritePaths` for data/storage). Update/uninstall/backup/restore scripts are idempotent.
-Development in this repository did not modify system configuration; local toolchains live
-in `.tools/`.
+Native build on Ubuntu 24.04 ARM64/x86_64. The root `install.sh` (also reachable through
+the thin wrapper `deploy/install.sh`) is the one-command installer. From an extracted
+release bundle or a checkout it uses the build already present; otherwise it downloads
+the matching release asset through the GitHub API and verifies its `.sha256`. It creates a
+dedicated `amo-vault` system user and directories, installs the binary, web assets and a
+one-time environment file, writes `ReadWritePaths` drop-ins for the chosen media
+folders, provisions the vault through `amo-vault --init --if-needed` (generated password,
+recovery key printed once), scans the libraries, starts the hardened systemd unit, waits
+for `/api/health` and prints the URL, password and recovery key. Re-running it upgrades
+the binary and frontend without touching data, configuration, password or media. Without
+systemd it falls back to a background `nohup` server. Uninstall/backup/restore scripts
+are idempotent. Development in this repository did not modify system configuration;
+local toolchains live in `.tools/`.
 
 ## 11. Performance Approach (Raspberry Pi 4)
 

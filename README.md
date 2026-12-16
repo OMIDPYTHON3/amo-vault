@@ -27,16 +27,54 @@ Everything runs locally. There is no account, no telemetry, no outbound network 
 | Optional | `ffmpeg` + `ffprobe` for thumbnails, previews, subtitle extraction, transcoding |
 | Build deps | Rust 1.80+, Node.js 20+ (frontend only) |
 
-## Prebuilt release (ARM64)
+## Install (ARM64, one command)
+
+Download the release bundle for your architecture, extract it, and run the installer:
 
 ```bash
-curl -fLO https://github.com/OMIDPYTHON3/amo-vault/releases/latest/download/amo-vault-0.1.0-aarch64-unknown-linux-gnu.tar.gz
-tar -xzf amo-vault-0.1.0-aarch64-unknown-linux-gnu.tar.gz
-cd amo-vault-0.1.0-aarch64-unknown-linux-gnu
-sudo ./deploy/install.sh
+tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
+cd amo-vault-*-aarch64-unknown-linux-gnu
+sudo ./install.sh --library /path/to/your/media
 ```
 
-See [INSTALLATION.md](INSTALLATION.md) for source builds and configuration.
+That is the whole install. The script:
+
+1. installs the binary and frontend under `/opt/amo-vault`,
+2. creates a hardened systemd service and starts it,
+3. creates the vault with a **generated password**,
+4. adds and indexes the media folder you passed,
+5. prints the URL, the password and the recovery key.
+
+No browser setup wizard, no config file to edit, no `systemctl` commands to type.
+Open the printed address, sign in with the printed password, and save the recovery key.
+
+Re-running the installer is safe: it upgrades the binary in place and **never** resets
+the password, the recovery key or your media.
+
+```bash
+sudo ./install.sh --help            # every option
+sudo ./install.sh --library /mnt/media --library /mnt/music --port 8080
+sudo ./install.sh --uninstall       # remove the program; data and media are kept
+sudo ./install.sh --uninstall --purge   # also delete database, keys and app storage
+```
+
+FFmpeg is optional; when it is on `PATH` the installer reports it and thumbnails,
+previews, subtitle extraction and transcoding are enabled automatically:
+
+```bash
+sudo apt-get install -y ffmpeg && sudo systemctl restart amo-vault
+```
+
+> The repository is private, so the release assets are not downloadable with a plain
+> `curl` from an unauthenticated shell. Get the bundle from the release page in a
+> browser, or download it through the API:
+>
+> ```bash
+> gh release download v0.2.0 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
+> ```
+
+See [INSTALLATION.md](INSTALLATION.md) for source builds, custom paths, reverse proxy
+and TLS.
 
 ## Quick start (from source)
 
@@ -61,21 +99,20 @@ Scan.
 > The default bind is loopback only. For access from other devices, put a TLS reverse
 > proxy in front of it — see [INSTALLATION.md](INSTALLATION.md).
 
-## Production install
-
-`deploy/` contains everything for a systemd host:
+## Operations
 
 ```bash
-sudo ./deploy/install.sh          # idempotent; keeps data and config on re-run
-sudo ./deploy/backup.sh /backups  # consistent DB + storage + key metadata
+sudo ./install.sh                        # install or upgrade; keeps data and config
+sudo ./deploy/backup.sh /backups         # consistent DB + storage + key metadata
 sudo ./deploy/restore.sh /backups/amo-vault-*.tar.gz
-sudo ./deploy/uninstall.sh [--purge]
+sudo ./install.sh --uninstall [--purge]
 ```
 
 The unit runs as an unprivileged user with `ProtectSystem=strict`, an empty capability
 set and a `@system-service` syscall filter. Media libraries live outside the data
-directory, so each one must be added to `ReadWritePaths` — `install.sh` prints the exact
-`systemctl edit` snippet.
+directory, so the installer writes them into a `ReadWritePaths` drop-in automatically.
+
+Logs: `sudo journalctl -u amo-vault -f`.
 
 ## How encryption works
 
