@@ -54,7 +54,7 @@ The repository is private, so a bare `curl` cannot read the release. Either
 download the asset from the release page in a browser, or use the GitHub CLI:
 
 ```bash
-gh release download v0.2.0 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
+gh release download v0.2.1 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
 sha256sum -c amo-vault-*-aarch64-unknown-linux-gnu.tar.gz.sha256
 
 tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz

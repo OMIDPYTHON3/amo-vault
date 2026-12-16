@@ -70,7 +70,7 @@ sudo apt-get install -y ffmpeg && sudo systemctl restart amo-vault
 > browser, or download it through the API:
 >
 > ```bash
-> gh release download v0.2.0 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
+> gh release download v0.2.1 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
 > ```
 
 See [INSTALLATION.md](INSTALLATION.md) for source builds, custom paths, reverse proxy
