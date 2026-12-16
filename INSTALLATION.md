@@ -153,10 +153,14 @@ Libraries are ordinary directories on your disk. Two rules:
    in place; read-only access is enough for browsing and streaming plaintext files.
 2. Under `ProtectSystem=strict`, the path must be allow-listed.
 
-`install.sh` does both for the folders you pass with `--library`: it `chown`s them to
-the service user and writes a drop-in at
+`install.sh` writes a drop-in at
 `/etc/systemd/system/amo-vault.service.d/50-media.conf` containing the
-`ReadWritePaths` entries, then reloads systemd.
+`ReadWritePaths` entries, then reloads systemd. It gives the service user ownership of
+media directories it creates (or finds empty) and of the directory entry of an existing
+folder, but it **never** recursively `chown`s a folder that already holds your media —
+that would change ownership of files the vault did not create. For a non-empty existing
+folder the installer prints the exact `sudo chown -R amo-vault:amo-vault DIR` command if
+you want in-place encryption and uploads there; browsing and streaming work without it.
 
 To add a library later, re-run the installer with all your folders, or add it by hand:
 

@@ -277,15 +277,25 @@ rm -rf "$INSTALL_ROOT/web/dist.old"
 # written into a drop-in below.
 READ_WRITE_PATHS=()
 NORMALIZED_LIBRARIES=()
+PENDING_CHOWN=()
 for dir in "${LIBRARIES[@]}"; do
     abs="$(realpath -m -- "$dir")"
     if [[ ! -d "$abs" ]]; then
         log "creating media directory $abs"
         install -d -m 0755 "$abs"
+        # A directory we created is ours to hand over.
+        chown -R "$SERVICE_USER:$SERVICE_USER" "$abs" 2>/dev/null || true
+    elif [[ -z "$(ls -A "$abs" 2>/dev/null)" ]]; then
+        # An existing but empty directory: safe to hand over too.
+        chown "$SERVICE_USER:$SERVICE_USER" "$abs" 2>/dev/null || true
+    else
+        # Never recursively chown a folder full of the user's own media. That
+        # would change ownership of files we did not create and can lock the
+        # owner out of their own library. Give the service user access to the
+        # directory itself and say exactly what else is needed.
+        chown "$SERVICE_USER:$SERVICE_USER" "$abs" 2>/dev/null || true
+        [[ "$SERVICE_USER" == "root" ]] || PENDING_CHOWN+=("$abs")
     fi
-    # The service runs as the unprivileged amo-vault user, so it must be able
-    # to traverse and (for in-place encryption and uploads) modify the folder.
-    chown -R "$SERVICE_USER:$SERVICE_USER" "$abs" 2>/dev/null || true
     READ_WRITE_PATHS+=("$abs")
     NORMALIZED_LIBRARIES+=("$abs")
 done
@@ -354,6 +364,16 @@ if [[ $INIT_RC -ne 0 ]]; then
     printf '%s\n' "$INIT_OUT" >&2
     die "vault initialization failed"
 fi
+
+# Anything that is not one of the machine-readable keys is a warning worth
+# showing (for example "could not add library: path is inside the data dir").
+while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    case "$line" in
+        PASSWORD=*|RECOVERY_KEY=*|LIBRARY=*|ALREADY_INITIALIZED=*) ;;
+        *) warn "$line" ;;
+    esac
+done <<< "$INIT_OUT"
 
 GENERATED_PASSWORD="$(printf '%s\n' "$INIT_OUT" | sed -n 's/^PASSWORD=//p' | head -1)"
 RECOVERY_KEY="$(printf '%s\n' "$INIT_OUT" | sed -n 's/^RECOVERY_KEY=//p' | head -1)"
@@ -445,6 +465,16 @@ if [[ -n "$LIBRARY_SUMMARY" ]]; then
         [[ -n "${path:-}" ]] || continue
         echo "    $name ($path): $files files, $folders folders, $bytes bytes"
     done <<< "$LIBRARY_SUMMARY"
+fi
+if [[ ${#PENDING_CHOWN[@]} -gt 0 ]]; then
+    echo
+    echo "  Action needed for existing media folders:"
+    for dir in "${PENDING_CHOWN[@]}"; do
+        echo "    $dir still belongs to its current owner."
+        echo "    Browsing and streaming work; encrypting in place and uploading need:"
+        echo "      sudo chown -R $SERVICE_USER:$SERVICE_USER $dir"
+        echo "    (or give $SERVICE_USER write access another way)"
+    done
 fi
 echo
 echo "  Commands:"
