@@ -111,8 +111,47 @@ sudo ./install.sh --uninstall [--purge]
 The unit runs as an unprivileged user with `ProtectSystem=strict`, an empty capability
 set and a `@system-service` syscall filter. Media libraries live outside the data
 directory, so the installer writes them into a `ReadWritePaths` drop-in automatically.
+Virtual disks are mounted by the separate `amo-vault-disk-helper` service, which is the
+only component with `CAP_SYS_ADMIN` and never runs in a private mount namespace.
 
 Logs: `sudo journalctl -u amo-vault -f`.
+
+## Virtual disks
+
+A virtual disk is a single ext4 image file on the host (for example
+`/mnt/data/enc/vault.img`) that is loop-mounted and exposed as a normal library. It works
+on any host filesystem the server can write — ext4, XFS, Btrfs, and also exFAT or NTFS
+USB drives, because the image is just a file.
+
+Create one in **Virtual Disks → New disk**: pick a name, any absolute folder and file
+name, a capacity, and one of two allocation modes:
+
+| Mode | Behaviour |
+|---|---|
+| **Shared / dynamic** (sparse) | The file starts nearly empty and grows as media is added. Several disks can share one host drive; the sum of their nominal capacities may exceed the physical disk. |
+| **Fully allocated** (full) | The whole capacity is reserved on the host immediately. The disk can never run out of host space mid-write, and the cost is paid up front. |
+
+The disk is formatted with `mkfs.ext4`, mounted read-write, given to the service account,
+and registered as a library, so browsing, uploads, downloads, streaming and in-place
+encryption all work exactly as for any other library.
+
+**Privileges.** Mounting needs `CAP_SYS_ADMIN` and loop devices, which the hardened
+`amo-vault` service deliberately does not have. A separate, small daemon —
+`amo-vault-disk-helper` — performs exactly five fixed actions (ping, status, mount,
+unmount, detach) over a unix socket. It validates every path against an explicit
+mount-root allowlist, never runs a shell, and takes the target uid/gid from its own
+configuration rather than from the request. The installer sets it up automatically.
+
+**Lifecycle.** Disks marked *mount at startup* are attached when the server starts.
+Shutdown unmounts them after the HTTP server stops accepting requests, using a normal
+unmount first so a busy filesystem is never torn down; a lazy unmount is used only when
+no upload, stream or conversion is active. After an unclean shutdown the image journal is
+replayed with `e2fsck -p` before the next mount.
+
+Images may live anywhere the service account can write, except inside the application
+data directory or a system directory. Mount points are always direct children of
+`AMO_VAULT_MOUNTS_DIR` (default `/srv/amo-vault/disks`), so a disk can never be mounted
+over `/etc` or the vault's own database.
 
 ## How encryption works
 

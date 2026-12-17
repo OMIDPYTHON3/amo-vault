@@ -59,6 +59,44 @@ with a conversion or a media read.
 Adding a library never modifies media. Scan is idempotent, skips symlinks, bounds depth
 and entry count, and marks disappeared files `missing` instead of deleting rows.
 
+## Virtual disks
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/virtual-disks` | list disks + host capabilities |
+| `POST` | `/api/virtual-disks` | create and format a disk |
+| `GET` | `/api/virtual-disks/{id}` | detail (usage, loop device, state) |
+| `POST` | `/api/virtual-disks/{id}/mount` | attach loop device + mount |
+| `POST` | `/api/virtual-disks/{id}/unmount` | sync + unmount + detach |
+| `POST` | `/api/virtual-disks/{id}/resize` | `{capacity_bytes, confirm: true}` |
+| `DELETE` | `/api/virtual-disks/{id}` | `{confirm: true, delete_image: bool}` |
+
+Create body:
+
+```json
+{
+  "name": "Encrypted media",
+  "image_path": "/mnt/data/enc/vault.img",
+  "capacity_bytes": 68719476736,
+  "allocation": "sparse",
+  "auto_mount": true
+}
+```
+
+`allocation` is `"sparse"` (grows as data is written) or `"full"` (reserved up front).
+`image_path` must be absolute, end in `.img`, and must not be inside the data directory
+or a system directory. Capacity is rounded up to 1 MiB and must be between 64 MiB and
+16 TiB. An existing file at the path is never overwritten (`409`).
+
+The response includes `state` (`creating`/`ready`/`mounted`/`error`), `mounted`,
+`loop_device`, `allocated_bytes` (real host usage), and `filesystem_total_bytes` /
+`filesystem_free_bytes` / `used_bytes` read from the ext4 superblock (unmounted) or
+`statvfs` (mounted).
+
+Errors: `409` when the host lacks loop devices or the helper is not running, when the
+disk is busy (active upload/stream), or when a resize/delete is not confirmed; `400` for
+invalid paths, capacity or names.
+
 ## In-place encryption
 
 | Method | Path | Purpose |

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   Clock,
+  Database,
   Film,
   FolderOpen,
   Heart,
@@ -45,6 +46,7 @@ const secondaryNav: NavItem[] = [
   { to: "/recent", label: "Recently Played", icon: Clock },
   { to: "/uploads", label: "Upload Manager", icon: Upload },
   { to: "/libraries", label: "Libraries", icon: Server },
+  { to: "/virtual-disks", label: "Virtual Disks", icon: Database },
   { to: "/encryption", label: "Encryption", icon: ShieldCheck },
   { to: "/settings", label: "Settings", icon: SettingsIcon },
 ];

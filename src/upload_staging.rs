@@ -119,7 +119,7 @@ pub async fn resolve_target(
     };
 
     let root = crate::libraries::enabled_library_root(&state.pool, &library_id).await?;
-    let root = crate::libraryfs::validate_stored_root(&root, &state.config.data_dir)?;
+    let root = crate::libraries::validate_library_root_stored(state, &root)?;
     let dir = match target_dir {
         Some(d) => d,
         None => std::fs::canonicalize(&root).map_err(map_fs_error)?,

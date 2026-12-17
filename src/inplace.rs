@@ -582,7 +582,7 @@ async fn library_root_for(state: &Arc<AppState>, library_id: &str) -> Result<Pat
     // A conversion rewrites files in place, so the stored root is re-validated
     // here as well: a stale or tampered row must not be able to point a rewrite
     // at a system directory.
-    crate::libraryfs::validate_stored_root(&root, &state.config.data_dir)
+    crate::libraries::validate_library_root_stored(state, &root)
 }
 
 /// Create a journal row and mark the file as converting. Validates that the

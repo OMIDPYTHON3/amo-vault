@@ -95,7 +95,17 @@ STORAGE_DIR/                  (0700, default DATA_DIR/storage; changeable in Set
 <library root>/               any existing media directory the user points at
   Movies/…                    original files, untouched until the user encrypts them
   .amo-vault-tmp/             durable scratch copies during in-place conversion
+
+/srv/amo-vault/images/        default folder for virtual disk image files (env AMO_VAULT_DISKS_DIR)
+  vault.img                   ext4 filesystem inside a single ordinary file
+/srv/amo-vault/disks/         mount root (env AMO_VAULT_MOUNTS_DIR)
+  vd-<disk-id>/               one direct child per virtual disk, the mounted ext4 root
+/run/amo-vault/disk-helper.sock   unix socket of the privileged disk helper
 ```
+
+Virtual disk images may live on any writable filesystem (exFAT/NTFS included); only the
+mount points are confined to the mount root. Each mounted disk is an ext4 filesystem that
+the kernel exposes under `disks/vd-<id>/`; the matching library row points there.
 
 Library roots are validated once on add (absolute, real directory, not `/`, not
 overlapping the data directory, not a symlink) and every path derived from a library row

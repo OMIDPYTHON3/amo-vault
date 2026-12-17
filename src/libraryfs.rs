@@ -163,6 +163,18 @@ fn system_directory_of(canonical: &Path) -> Option<&'static str> {
 /// calls this before touching the filesystem, so such a row fails closed
 /// instead of being acted upon.
 pub fn validate_stored_root(root: &Path, data_dir: &Path) -> Result<PathBuf, AppError> {
+    validate_stored_root_with_allow(root, data_dir, &[])
+}
+
+/// Like [`validate_stored_root`], but treats `allowed` roots (the app-managed
+/// virtual disk mount root) as trusted even though they may sit inside the data
+/// directory. Only paths that are equal to or below an allowlisted root are
+/// exempt; the system-directory check still applies to everything else.
+pub fn validate_stored_root_with_allow(
+    root: &Path,
+    data_dir: &Path,
+    allowed: &[&Path],
+) -> Result<PathBuf, AppError> {
     let meta = fs::symlink_metadata(root).map_err(|_| {
         AppError::Conflict("Library directory is unavailable (disconnected storage?).".into())
     })?;
@@ -184,19 +196,29 @@ pub fn validate_stored_root(root: &Path, data_dir: &Path) -> Result<PathBuf, App
             "Library root cannot be the filesystem root.".into(),
         ));
     }
-    if let Some(forbidden) = system_directory_of(&canonical) {
-        return Err(AppError::Conflict(format!(
-            "Library root resolves to the system directory {forbidden}; refusing to scan or              modify it."
-        )));
-    }
-    let data_canon = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-    if canonical == data_canon
-        || canonical.starts_with(&data_canon)
-        || data_canon.starts_with(&canonical)
-    {
-        return Err(AppError::Conflict(
-            "Library root overlaps the application data directory.".into(),
-        ));
+    // App-managed roots (virtual disk mount points) are exempt: they are created
+    // and owned by the server, live under a dedicated mount root, and may be
+    // nested inside the data directory on development installs.
+    let allowlisted = allowed.iter().any(|allowed_root| {
+        fs::canonicalize(allowed_root)
+            .map(|allowed| canonical == allowed || canonical.starts_with(&allowed))
+            .unwrap_or(false)
+    });
+    if !allowlisted {
+        if let Some(forbidden) = system_directory_of(&canonical) {
+            return Err(AppError::Conflict(format!(
+                "Library root resolves to the system directory {forbidden}; refusing to scan or              modify it."
+            )));
+        }
+        let data_canon = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+        if canonical == data_canon
+            || canonical.starts_with(&data_canon)
+            || data_canon.starts_with(&canonical)
+        {
+            return Err(AppError::Conflict(
+                "Library root overlaps the application data directory.".into(),
+            ));
+        }
     }
     Ok(canonical)
 }

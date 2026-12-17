@@ -24,6 +24,14 @@ pub struct AppConfig {
     pub kdf_params: KdfParams,
     /// Allow serving without a built frontend directory (tests/dev).
     pub log_env: String,
+    /// Root directory holding the per-disk mount points. Must be a real
+    /// directory owned by the service account; each disk gets a direct child.
+    pub mounts_dir: PathBuf,
+    /// Default directory offered in the UI when creating an image file. The
+    /// user may still pick any absolute path the service account can write.
+    pub disks_dir: PathBuf,
+    /// Unix socket of the privileged disk helper (None = direct, unconfined).
+    pub disk_helper_socket: Option<PathBuf>,
 }
 
 impl AppConfig {
@@ -58,6 +66,28 @@ impl AppConfig {
             .filter(|s| !s.trim().is_empty());
         let log_env = std::env::var("RUST_LOG")
             .unwrap_or_else(|_| "amo_vault=info,tower_http=warn".to_string());
+        let mounts_dir = std::env::var("AMO_VAULT_MOUNTS_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/srv/amo-vault/disks"));
+        let disks_dir = std::env::var("AMO_VAULT_DISKS_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/srv/amo-vault/images"));
+        let disk_helper_socket = std::env::var("AMO_VAULT_DISK_HELPER_SOCKET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let default = PathBuf::from("/run/amo-vault/disk-helper.sock");
+                if default.exists() {
+                    Some(default)
+                } else {
+                    None
+                }
+            });
         Self {
             data_dir,
             storage_dir_initial,
@@ -68,10 +98,15 @@ impl AppConfig {
             ffprobe_path_env,
             kdf_params: KdfParams::DEFAULT,
             log_env,
+            mounts_dir,
+            disks_dir,
+            disk_helper_socket,
         }
     }
 
     pub fn for_tests(data_dir: PathBuf, storage_dir: PathBuf) -> Self {
+        let mounts_dir = data_dir.join("mounts");
+        let disks_dir = data_dir.join("images");
         Self {
             data_dir,
             storage_dir_initial: storage_dir,
@@ -82,6 +117,9 @@ impl AppConfig {
             ffprobe_path_env: None,
             kdf_params: KdfParams::TEST,
             log_env: "amo_vault=warn".to_string(),
+            mounts_dir,
+            disks_dir,
+            disk_helper_socket: None,
         }
     }
 }

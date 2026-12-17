@@ -102,6 +102,43 @@ non-interactive provisioning.
 - [ ] Benchmarks on Raspberry Pi 4 hardware (not available here)
 - [ ] TLS reverse proxy exercised with a real certificate
 
+## Phase 8 — Virtual Disk Storage
+
+- [x] `virtual_disks` migration (0003) with image/mount paths, allocation mode, state,
+      loop device, library link, auto-mount flag
+- [x] Shell-free primitives (`src/diskops.rs`): path validation, sparse/full allocation,
+      `mkfs.ext4`, ext4 superblock parsing, loop ioctls, `mount(2)`/`umount2`, `resize2fs`,
+      `e2fsck`, mount ownership (chown + 0770)
+- [x] Privileged helper `amo-vault-disk-helper` (unix socket, 5 fixed actions, mount-root
+      allowlist, uid/gid from config) + client with direct fallback
+- [x] Core lifecycle (`src/virtual_disks.rs`): create, list/get, mount (idempotent,
+      e2fsck recovery), unmount (busy-aware), resize (grow + safe shrink with
+      confirmation), delete (with optional image removal and library cleanup), startup
+      recovery, shutdown unmount
+- [x] Per-disk locking (`DiskLocks`) and active-work checks
+- [x] Library integration: every disk is a library pointing at its mount point;
+      `validate_stored_root_with_allow` exempts only the app-owned mount root
+- [x] REST API under `/api/virtual-disks` (auth + CSRF, confirmations on resize/delete)
+- [x] UI page with create dialog (name, path, capacity, sparse/full, auto-mount), capacity
+      and usage bars, mount/unmount/resize/delete with confirmations, helper banner
+- [x] systemd units (`amo-vault-disk-helper.service`), env/compute updates, installer
+      support (dirs, helper binary, drop-in with uid/gid and loop devices), release
+      workflow builds the helper
+- [x] Tests: 26 functional tests (real ext4 images, sparse/full, capacity rounding,
+      overwrite protection, path/symlink/system-dir rejection, duplicate paths, resize
+      grow/shrink, delete with/without image, missing image, unprivileged mount message,
+      startup recovery, shutdown no-op, API auth/list) + 10 `diskops` unit tests
+- [x] Gates: `cargo fmt --check`, `cargo check`, `cargo clippy -D warnings`, `cargo test`
+      (all suites), `tsc --noEmit`, `eslint --max-warnings 0`, `vitest`, `vite build`
+- [~] Real loop attach + mount + unmount verified on hardware — **not possible in this
+      sandbox** (no `CAP_SYS_ADMIN`, no `/dev/loop-control`, `/proc/filesystems`
+      unreadable); covered by unit tests and code review, must be verified on a
+      Raspberry Pi / Ubuntu 24.04 host
+- [~] systemd helper unit and installer path verified — **not possible here** (no systemd);
+      `bash -n install.sh` passes and the units are documented
+- [ ] Multi-disk mount and restart/recovery with real mounts on Pi hardware
+- [ ] Permission-isolation test as the real `amo-vault` service user on Pi hardware
+
 ## Known Limitations (honest)
 
 - **FFmpeg must be installed by you.** The media paths (probe, thumbnails, previews,
@@ -130,6 +167,12 @@ non-interactive provisioning.
   checkout (via the GitHub API, honouring `GITHUB_TOKEN`/`GH_TOKEN` or a `gh` login), and
   the bundle ships `install.sh` so the normal path is extract + `sudo ./install.sh`.
   Making the repository public would enable a true single-line install.
+- **Virtual disk mount/unmount needs real hardware to confirm.** The sandbox has no
+  `CAP_SYS_ADMIN` and no loop devices, so image creation, ext4 formatting, resizing and
+  validation are tested for real, but attach + mount + the systemd helper are verified by
+  unit tests and review only. Run the checked list on a Pi before relying on mounts.
+  Virtual disk image files are ordinary files: anyone with host access to the image folder
+  can read or copy the ext4 filesystem inside, just like any other library directory.
 - **Generated passwords are shown once.** The installer prints the password and the
   recovery key to the terminal; it does not write them to a file, so if you close the
   terminal without saving them you must sign in with the recovery key and set a new one.

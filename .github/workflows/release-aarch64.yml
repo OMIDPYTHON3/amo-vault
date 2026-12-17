@@ -67,9 +67,10 @@ jobs:
           CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
           PKG_CONFIG_ALLOW_CROSS: "1"
         run: |
-          cargo build --release --locked --target "$TARGET"
+          cargo build --release --locked --target "$TARGET" --bins
           file "target/$TARGET/release/amo-vault"
-          ls -lh "target/$TARGET/release/amo-vault"
+          ls -lh "target/$TARGET/release/amo-vault" \
+                "target/$TARGET/release/amo-vault-disk-helper"
 
       - name: Smoke-test the aarch64 binary under qemu-user
         run: |
@@ -133,6 +134,8 @@ jobs:
           BUNDLE="${{ steps.version.outputs.bundle }}"
           rm -rf "dist-out" && mkdir -p "dist-out/$BUNDLE/target/release" "dist-out/$BUNDLE/web"
           install -m 0755 "target/$TARGET/release/amo-vault" "dist-out/$BUNDLE/target/release/amo-vault"
+          install -m 0755 "target/$TARGET/release/amo-vault-disk-helper" \
+            "dist-out/$BUNDLE/target/release/amo-vault-disk-helper"
           cp -a web/dist "dist-out/$BUNDLE/web/dist"
           cp -a deploy "dist-out/$BUNDLE/deploy"
           install -m 0755 install.sh "dist-out/$BUNDLE/install.sh"

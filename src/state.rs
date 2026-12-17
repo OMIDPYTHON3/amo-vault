@@ -183,6 +183,8 @@ pub struct AppState {
     pub active_transcodes: Arc<AtomicUsize>,
     pub active_uploads: Arc<AtomicUsize>,
     pub upload_lock_shards: Vec<Mutex<()>>,
+    /// Per-disk lock serializing mount/unmount/resize/delete.
+    pub disk_locks: Arc<crate::virtual_disks::DiskLocks>,
     pub started_at: i64,
 }
 
@@ -283,6 +285,7 @@ pub async fn build_state(config: AppConfig) -> Result<Arc<AppState>, AppError> {
         active_transcodes: Arc::new(AtomicUsize::new(0)),
         active_uploads: Arc::new(AtomicUsize::new(0)),
         upload_lock_shards,
+        disk_locks: Arc::new(crate::virtual_disks::DiskLocks::new()),
         started_at: unix_secs(),
     }))
 }

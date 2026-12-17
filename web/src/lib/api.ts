@@ -434,6 +434,77 @@ export const libraries = {
     ),
 };
 
+
+// ---------------------------------------------------------------------------
+// Virtual disks
+// ---------------------------------------------------------------------------
+
+export interface VirtualDiskCapabilities {
+  helper_available: boolean;
+  loop_available: boolean;
+  ext4_available: boolean;
+  mounts_dir: string;
+  disks_dir: string;
+}
+
+export interface VirtualDisk {
+  id: string;
+  name: string;
+  image_path: string;
+  mount_path: string;
+  capacity_bytes: number;
+  allocated_bytes: number;
+  filesystem_total_bytes: number;
+  filesystem_free_bytes: number;
+  used_bytes: number;
+  allocation: "sparse" | "full";
+  filesystem: string;
+  state: "creating" | "ready" | "mounted" | "error";
+  mounted: boolean;
+  loop_device: string | null;
+  auto_mount: boolean;
+  library_id: string | null;
+  error: string | null;
+  last_mounted_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VirtualDiskList {
+  items: VirtualDisk[];
+  capabilities: VirtualDiskCapabilities;
+}
+
+export interface CreateVirtualDiskRequest {
+  name: string;
+  image_path: string;
+  capacity_bytes: number;
+  allocation: "sparse" | "full";
+  auto_mount: boolean;
+}
+
+export const virtualDisks = {
+  list: (signal?: AbortSignal) =>
+    get<VirtualDiskList>("/api/virtual-disks", signal),
+  get: (id: string, signal?: AbortSignal) =>
+    get<VirtualDisk>(`/api/virtual-disks/${id}`, signal),
+  create: (request: CreateVirtualDiskRequest) =>
+    post<VirtualDisk>("/api/virtual-disks", request),
+  mount: (id: string) => post<VirtualDisk>(`/api/virtual-disks/${id}/mount`),
+  unmount: (id: string) =>
+    post<VirtualDisk>(`/api/virtual-disks/${id}/unmount`),
+  resize: (id: string, capacityBytes: number) =>
+    post<VirtualDisk>(`/api/virtual-disks/${id}/resize`, {
+      capacity_bytes: capacityBytes,
+      confirm: true,
+    }),
+  remove: (id: string, deleteImage: boolean) =>
+    request<{ message: string }>(`/api/virtual-disks/${id}`, {
+      method: "DELETE",
+      body: { confirm: true, delete_image: deleteImage },
+    }),
+};
+
 // ---------------------------------------------------------------------------
 // In-place encryption
 // ---------------------------------------------------------------------------

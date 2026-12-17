@@ -189,7 +189,112 @@ read-only and requires an explicit confirmation checkbox; scanning never modifie
 Supported filesystems for in-place conversion: ext2/3/4, XFS, Btrfs, F2FS, tmpfs,
 overlayfs, ZFS. Others are refused with HTTP 409 rather than risking a failed rewrite.
 
-## 6. TLS reverse proxy
+## 6. Virtual disks (loop-mounted ext4 images)
+
+A virtual disk lets you keep an entire media library inside one encrypted-capable ext4
+image file — even when the host drive is exFAT or NTFS. The image is a normal file:
+
+```
+/mnt/data/enc/vault.img     ← the disk (ext4 inside)
+/srv/amo-vault/disks/vd-…   ← where it is mounted (managed by amo-vault)
+```
+
+### What the installer sets up
+
+`install.sh` creates two directories owned by the service account:
+
+| Path | Purpose |
+|---|---|
+| `/srv/amo-vault/images` | default folder offered when creating a disk |
+| `/srv/amo-vault/disks` | mount root; one subdirectory per disk |
+
+and installs a second, small service, `amo-vault-disk-helper.service`, plus the socket
+directory `/run/amo-vault`. The main server talks to it over
+`/run/amo-vault/disk-helper.sock`.
+
+The helper is the only process with `CAP_SYS_ADMIN`. It is intentionally **not** in a
+private mount namespace (`PrivateMounts=no`), because a mount created in a private
+namespace would be invisible to the server and to the host. Everything else stays
+hardened: `NoNewPrivileges`, `ProtectSystem=strict`, a `@system-service` syscall filter,
+`RestrictAddressFamilies=AF_UNIX`, and `DeviceAllow` entries only for loop devices.
+
+### Requirements on the host
+
+```bash
+sudo apt install e2fsprogs      # mkfs.ext4, e2fsck, resize2fs
+```
+
+The kernel must provide loop devices. On a stock Ubuntu 24.04 / Raspberry Pi OS install
+it does. Check with `losetup -f`; if it fails, load the module (`sudo modprobe loop`) or
+raise `max_loop` on the kernel command line.
+
+### Using a different folder or drive
+
+The image may live anywhere the service account can write, including a mounted USB
+drive. Two rules:
+
+1. It must be an **absolute** path ending in `.img`.
+2. It must **not** be inside the application data directory or a system directory
+   (`/etc`, `/usr`, `/proc`, `/dev`, `/boot`, …). Mount points always stay under the
+   mount root.
+
+To move the mount root or default image folder, edit `/etc/amo-vault/amo-vault.env`:
+
+```ini
+AMO_VAULT_MOUNTS_DIR=/mnt/ssd/amo-vault/disks
+AMO_VAULT_DISKS_DIR=/mnt/ssd/amo-vault/images
+```
+
+then create the directories, give them to the service user, add them to the helper's
+`ReadWritePaths`, and restart both units:
+
+```bash
+sudo install -d -m 0750 -o amo-vault -g amo-vault /mnt/ssd/amo-vault/disks /mnt/ssd/amo-vault/images
+sudo systemctl edit amo-vault-disk-helper
+```
+
+```ini
+[Service]
+ReadWritePaths=/mnt/ssd/amo-vault
+```
+
+```bash
+sudo systemctl restart amo-vault-disk-helper amo-vault
+```
+
+### Allocation modes
+
+- **Shared / dynamic (sparse):** the file starts nearly empty and grows as data is
+  written. Use it when several disks share one physical drive and you do not want to
+  reserve the full nominal capacity. `du -h` shows the real usage; `ls -l` shows the
+  logical size.
+- **Fully allocated:** the full capacity is reserved immediately
+  (`posix_fallocate`). Guarantees the space exists, at the cost of using it up front.
+
+### If the helper is not running
+
+Creating, resizing and deleting disks still works (those are ordinary file operations),
+but mount/unmount returns a clear error and the UI shows a warning banner. Check:
+
+```bash
+sudo systemctl status amo-vault-disk-helper
+sudo journalctl -u amo-vault-disk-helper -n 50
+ls -l /run/amo-vault/disk-helper.sock
+```
+
+### Safety rules enforced in code
+
+- The image must be a regular file, opened with `O_NOFOLLOW`; symlinks are rejected at
+  creation and on every attach.
+- An existing file is never overwritten: the create dialog refuses a path that already
+  exists, and the kernel-level `create_new` check makes that atomic.
+- The mount point must be a direct child of the mount root, a real directory, and not
+  already mounted.
+- Unmount refuses while uploads, streams or conversions are active.
+- A resize is refused unless the caller confirms it, and a shrink that would not fit the
+  existing data is rejected before anything is truncated.
+
+## 7. TLS reverse proxy
 
 The server speaks plain HTTP and is meant to sit behind a proxy. Example with Caddy
 (automatic certificates):
@@ -237,7 +342,7 @@ sends CSP, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, a restrictive
 `Permissions-Policy`, and same-origin-only CORS, so a hostile *web page* cannot drive
 the API — but a network eavesdropper still can.
 
-## 7. First run
+## 8. First run
 
 If you used `install.sh`, the vault already exists: open the printed URL and sign in
 with the printed password. **Write down the recovery key it printed** — it is shown
@@ -263,7 +368,7 @@ It prints machine-readable lines on stdout (`PASSWORD=`, `RECOVERY_KEY=`,
 `LIBRARY=name<TAB>path<TAB>files<TAB>folders<TAB>bytes`) and refuses to run twice
 unless `--if-needed` is passed, so it can never silently replace a password.
 
-## 8. Operations
+## 9. Operations
 
 ```bash
 systemctl status amo-vault

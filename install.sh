@@ -41,6 +41,7 @@ DATA_ROOT="${DATA_ROOT:-/var/lib/amo-vault}"
 CONFIG_DIR="${CONFIG_DIR:-/etc/amo-vault}"
 SERVICE_USER="${SERVICE_USER:-amo-vault}"
 UNIT_NAME="amo-vault.service"
+HELPER_UNIT="amo-vault-disk-helper.service"
 TARGET="aarch64-unknown-linux-gnu"
 
 LIBRARIES=()
@@ -94,8 +95,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
     if [[ $NO_SYSTEMD -eq 0 ]]; then
         log "stopping and disabling $UNIT_NAME"
         systemctl disable --now "$UNIT_NAME" 2>/dev/null || true
-        rm -f "/etc/systemd/system/$UNIT_NAME"
-        rm -rf "/etc/systemd/system/$UNIT_NAME.d"
+        systemctl disable --now "$HELPER_UNIT" 2>/dev/null || true
+        rm -f "/etc/systemd/system/$UNIT_NAME" "/etc/systemd/system/$HELPER_UNIT"
+        rm -rf "/etc/systemd/system/$UNIT_NAME.d" "/etc/systemd/system/$HELPER_UNIT.d"
         systemctl daemon-reload 2>/dev/null || true
     fi
     if [[ $PURGE -eq 1 ]]; then
@@ -262,6 +264,17 @@ fi
 log "installing binary"
 install -m 0755 -o root -g root "$BINARY_SRC" "$INSTALL_ROOT/bin/amo-vault"
 
+# The privileged helper ships next to the server binary in the same release
+# bundle. Without it virtual disks can be created but not mounted.
+HELPER_SRC="${HELPER_SRC:-$(dirname "$BINARY_SRC")/amo-vault-disk-helper}"
+if [[ -f "$HELPER_SRC" ]]; then
+    install -m 0755 -o root -g root "$HELPER_SRC" "$INSTALL_ROOT/bin/amo-vault-disk-helper"
+    HAVE_HELPER=1
+else
+    HAVE_HELPER=0
+    warn "amo-vault-disk-helper not found next to the server binary; virtual disks will not mount"
+fi
+
 log "installing frontend"
 rm -rf "$INSTALL_ROOT/web/dist.new"
 cp -a "$WEB_SRC" "$INSTALL_ROOT/web/dist.new"
@@ -300,6 +313,19 @@ for dir in "${LIBRARIES[@]}"; do
     NORMALIZED_LIBRARIES+=("$abs")
 done
 
+# --- virtual disk directories -----------------------------------------------
+# The mount root holds one subdirectory per virtual disk; images live in a
+# separate folder that the UI offers as the default. Both belong to the service
+# account so it can create mount points and image files.
+MOUNTS_DIR="${MOUNTS_DIR:-/srv/amo-vault/disks}"
+IMAGES_DIR="${IMAGES_DIR:-/srv/amo-vault/images}"
+log "creating virtual disk directories"
+install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" /srv/amo-vault
+install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$MOUNTS_DIR"
+install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$IMAGES_DIR"
+SERVICE_UID="$(id -u "$SERVICE_USER")"
+SERVICE_GID="$(id -g "$SERVICE_USER")"
+
 # --- configuration ----------------------------------------------------------
 ENV_FILE="$CONFIG_DIR/amo-vault.env"
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -311,6 +337,9 @@ AMO_VAULT_STORAGE_DIR=$DATA_ROOT/storage
 AMO_VAULT_WEB_DIR=$INSTALL_ROOT/web/dist
 AMO_VAULT_BIND=$BIND_ADDR
 AMO_VAULT_COOKIE_SECURE=false
+AMO_VAULT_MOUNTS_DIR=$MOUNTS_DIR
+AMO_VAULT_DISKS_DIR=$IMAGES_DIR
+AMO_VAULT_DISK_HELPER_SOCKET=/run/amo-vault/disk-helper.sock
 RUST_LOG=amo_vault=info,tower_http=warn
 EOF
     chmod 0640 "$ENV_FILE"
@@ -324,6 +353,10 @@ else
         echo "AMO_VAULT_BIND=$BIND_ADDR" >> "$ENV_FILE"
     fi
     DATA_ROOT="$(grep -E '^AMO_VAULT_DATA_DIR=' "$ENV_FILE" | cut -d= -f2- | sed 's|/data$||' || echo "$DATA_ROOT")"
+    # Add the virtual disk settings to an upgraded install (idempotent).
+    grep -q '^AMO_VAULT_MOUNTS_DIR=' "$ENV_FILE" || echo "AMO_VAULT_MOUNTS_DIR=$MOUNTS_DIR" >> "$ENV_FILE"
+    grep -q '^AMO_VAULT_DISKS_DIR=' "$ENV_FILE" || echo "AMO_VAULT_DISKS_DIR=$IMAGES_DIR" >> "$ENV_FILE"
+    grep -q '^AMO_VAULT_DISK_HELPER_SOCKET=' "$ENV_FILE" || echo "AMO_VAULT_DISK_HELPER_SOCKET=/run/amo-vault/disk-helper.sock" >> "$ENV_FILE"
 fi
 
 # --- create the vault and scan libraries ------------------------------------
@@ -400,8 +433,39 @@ if [[ $NO_SYSTEMD -eq 0 ]]; then
     } > "$DROPIN_DIR/50-media.conf"
     chmod 0644 "$DROPIN_DIR/50-media.conf"
 
+    # --- privileged disk helper --------------------------------------------
+    if [[ $HAVE_HELPER -eq 1 ]]; then
+        log "installing $HELPER_UNIT"
+        HELPER_UNIT_SRC="${HELPER_UNIT_SRC:-${BUNDLE_DIR:-}/deploy/amo-vault-disk-helper.service}"
+        [[ -f "$HELPER_UNIT_SRC" ]] || HELPER_UNIT_SRC="${SELF_DIR:-}/deploy/amo-vault-disk-helper.service"
+        if [[ -f "$HELPER_UNIT_SRC" ]]; then
+            install -m 0644 "$HELPER_UNIT_SRC" "/etc/systemd/system/$HELPER_UNIT"
+            HELPER_DROPIN="/etc/systemd/system/$HELPER_UNIT.d"
+            install -d -m 0755 "$HELPER_DROPIN"
+            {
+                echo "[Service]"
+                echo "ReadWritePaths=$MOUNTS_DIR $IMAGES_DIR /run/amo-vault"
+                echo "Environment=AMO_VAULT_HELPER_MOUNT_ROOTS=$MOUNTS_DIR"
+                echo "Environment=AMO_VAULT_HELPER_UID=$SERVICE_UID"
+                echo "Environment=AMO_VAULT_HELPER_GID=$SERVICE_GID"
+                # Allow every loop device the kernel currently provides.
+                for node in /dev/loop-control /dev/loop[0-9]*; do
+                    [[ -e "$node" ]] || continue
+                    echo "DeviceAllow=$node rw"
+                done
+            } > "$HELPER_DROPIN/60-paths.conf"
+            chmod 0644 "$HELPER_DROPIN/60-paths.conf"
+            systemctl enable "$HELPER_UNIT" >/dev/null
+        else
+            warn "cannot find amo-vault-disk-helper.service; virtual disks will not mount"
+        fi
+    fi
+
     systemctl daemon-reload
     systemctl enable "$UNIT_NAME" >/dev/null
+    if [[ $HAVE_HELPER -eq 1 ]]; then
+        systemctl restart "$HELPER_UNIT" 2>/dev/null || warn "the disk helper failed to start"
+    fi
     systemctl restart "$UNIT_NAME"
 
     log "waiting for the service"

@@ -1,0 +1,69 @@
+[Unit]
+Description=amo-vault privileged disk helper (loop devices and ext4 mounts)
+Documentation=file:///opt/amo-vault/README.md
+After=network.target
+
+[Service]
+Type=simple
+# Runs as root because loop attach and mount(2) need CAP_SYS_ADMIN. It is a
+# small, fixed-purpose daemon: five actions, an explicit mount-root allowlist,
+# and no shell. The unprivileged amo-vault service is the only allowed client.
+RuntimeDirectory=amo-vault
+RuntimeDirectoryMode=0750
+ExecStart=/opt/amo-vault/bin/amo-vault-disk-helper --socket /run/amo-vault/disk-helper.sock
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+
+# It must NOT run in a private mount namespace: mounts it creates have to be
+# visible to the amo-vault service (and to the host) for the library to work.
+PrivateMounts=no
+# Keep everything else locked down.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_MKNOD
+AmbientCapabilities=
+# Writable: the mount roots, the image folders, and the runtime socket dir.
+# The installer replaces these with the paths chosen at install time.
+ReadWritePaths=/srv/amo-vault /run/amo-vault
+# Loop device nodes. Extra /dev/loopN entries are added by the installer
+# drop-in when the host has more than eight loop devices.
+DeviceAllow=/dev/loop-control rw
+DeviceAllow=/dev/loop0 rw
+DeviceAllow=/dev/loop1 rw
+DeviceAllow=/dev/loop2 rw
+DeviceAllow=/dev/loop3 rw
+DeviceAllow=/dev/loop4 rw
+DeviceAllow=/dev/loop5 rw
+DeviceAllow=/dev/loop6 rw
+DeviceAllow=/dev/loop7 rw
+
+# The mount roots this helper may touch. Anything else is rejected.
+Environment=AMO_VAULT_HELPER_MOUNT_ROOTS=/srv/amo-vault/disks
+# The service account that receives ownership of each mounted filesystem.
+# Overridden by the installer with the real amo-vault uid/gid.
+Environment=AMO_VAULT_HELPER_UID=999
+Environment=AMO_VAULT_HELPER_GID=999
+
+Nice=5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target

@@ -22,8 +22,7 @@ use crate::library::{encrypt_row_name, unwrap_file_dek};
 use crate::libraryfs::{
     decrypt_library_name, decrypt_path_value, encrypt_library_name, encrypt_path_value,
     ensure_library_temp_dir, file_stat, fsync_dir, hash_path_value, join_child, map_fs_error,
-    resolve_existing_dir, validate_library_root, validate_physical_name, validate_stored_root,
-    FileStat,
+    resolve_existing_dir, validate_library_root, validate_physical_name, FileStat,
 };
 use crate::models::{detect_type_from_name, validate_name};
 use crate::state::AppState;
@@ -162,6 +161,21 @@ pub async fn enabled_library_root(
         ));
     }
     Ok(PathBuf::from(row.root_path))
+}
+
+/// Roots the server itself owns and may expose as libraries even though they
+/// live under the data directory: the virtual disk mount root. Each virtual
+/// disk mount point is a direct child of this directory.
+pub fn app_owned_roots(config: &crate::config::AppConfig) -> Vec<PathBuf> {
+    vec![config.mounts_dir.clone()]
+}
+
+/// Re-validate a stored library root, allowing the app-owned virtual disk mount
+/// root. Use this everywhere a library root comes back from the database.
+pub fn validate_library_root_stored(state: &AppState, root: &Path) -> Result<PathBuf, AppError> {
+    let allowed = app_owned_roots(&state.config);
+    let allowed_refs: Vec<&Path> = allowed.iter().map(PathBuf::as_path).collect();
+    crate::libraryfs::validate_stored_root_with_allow(root, &state.config.data_dir, &allowed_refs)
 }
 
 pub async fn add_library(
@@ -567,7 +581,7 @@ async fn scan_library_inner(
     // The stored path is re-validated on every scan: a row from an older build,
     // a manual edit, or a restored backup must never let a scan walk a system
     // directory or the application data directory.
-    let root = validate_stored_root(Path::new(&row.root_path), &state.config.data_dir)?;
+    let root = validate_library_root_stored(state, Path::new(&row.root_path))?;
     ensure_library_temp_dir(&root)?;
 
     let root_for_walk = root.clone();

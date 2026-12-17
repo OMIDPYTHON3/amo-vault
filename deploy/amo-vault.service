@@ -44,6 +44,10 @@ AmbientCapabilities=
 # Media libraries live outside the data directory, so they must be listed
 # explicitly here after install (see INSTALLATION.md).
 ReadWritePaths=/var/lib/amo-vault
+# Virtual disk mount root (each disk mounts into a subdirectory here) and the
+# socket of the privileged disk helper.
+ReadWritePaths=/srv/amo-vault/disks
+ReadWritePaths=/run/amo-vault
 
 # A low-power box should never be starved by a conversion or transcode.
 Nice=5

@@ -5,6 +5,7 @@ pub mod files;
 pub mod libraries;
 pub mod settings;
 pub mod uploads;
+pub mod virtual_disks;
 
 use std::sync::Arc;
 
@@ -179,6 +180,28 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(libraries::recover_operations),
         )
         .route("/api/storage/usage", get(settings::storage_usage))
+        // Virtual disks (loop-mounted ext4 images exposed as libraries)
+        .route(
+            "/api/virtual-disks",
+            get(virtual_disks::list_disks).post(virtual_disks::create_disk),
+        )
+        .route("/api/virtual-disks/{id}", get(virtual_disks::get_disk))
+        .route(
+            "/api/virtual-disks/{id}/mount",
+            post(virtual_disks::mount_disk),
+        )
+        .route(
+            "/api/virtual-disks/{id}/unmount",
+            post(virtual_disks::unmount_disk),
+        )
+        .route(
+            "/api/virtual-disks/{id}/resize",
+            post(virtual_disks::resize_disk),
+        )
+        .route(
+            "/api/virtual-disks/{id}",
+            delete(virtual_disks::delete_disk),
+        )
         // Folders
         .route("/api/folders", get(files::list_folder))
         .route("/api/folders", post(files::create_folder))

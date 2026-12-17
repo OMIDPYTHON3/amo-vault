@@ -30,6 +30,9 @@ AMO_VAULT_BIND          Default listen address (default: 127.0.0.1:8090)\n  \
 AMO_VAULT_COOKIE_SECURE Set to 1/true to mark cookies Secure (use behind HTTPS)\n  \
 AMO_VAULT_FFMPEG        Optional ffmpeg executable path\n  \
 AMO_VAULT_FFPROBE       Optional ffprobe executable path\n  \
+AMO_VAULT_MOUNTS_DIR    Root for virtual disk mount points (default: /srv/amo-vault/disks)\n  \
+AMO_VAULT_DISKS_DIR     Default folder for virtual disk images (default: /srv/amo-vault/images)\n  \
+AMO_VAULT_DISK_HELPER_SOCKET  Privileged disk helper socket (default: /run/amo-vault/disk-helper.sock)\n  \
 RUST_LOG                Tracing filter (default: amo_vault=info,tower_http=warn)\n",
         env!("CARGO_PKG_VERSION")
     );
@@ -245,6 +248,10 @@ async fn main() {
         tracing::debug!(error = %e, "startup session purge failed");
     }
 
+    // Restore virtual disks that were mounted before the restart. Each disk is
+    // handled independently; a failure is recorded on the row, never fatal.
+    amo_vault::virtual_disks::startup_recover(&state).await;
+
     let bind_address = setting_string(
         &state.pool,
         "bind_address",
@@ -280,6 +287,10 @@ async fn main() {
         .await;
 
     maintenance.abort();
+    // Flush and unmount virtual disks before the process exits. This runs after
+    // the HTTP server stopped accepting requests, so no new upload/stream can
+    // start; the operation counters decide whether a lazy unmount is safe.
+    amo_vault::virtual_disks::shutdown_unmount_all(&state).await;
     state.vault.lock();
     if let Err(e) = result {
         tracing::error!(error = %e, "server error");

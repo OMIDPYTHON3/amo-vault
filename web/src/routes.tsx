@@ -8,6 +8,7 @@ import { RecentPage } from "@/pages/RecentPage";
 import { UploadsPage } from "@/pages/UploadsPage";
 import { LibrariesPage } from "@/pages/LibrariesPage";
 import { EncryptionPage } from "@/pages/EncryptionPage";
+import { VirtualDisksPage } from "@/pages/VirtualDisksPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { WatchPage } from "@/pages/WatchPage";
 
@@ -26,6 +27,7 @@ export function AppRoutes() {
         <Route path="/recent" element={<RecentPage />} />
         <Route path="/uploads" element={<UploadsPage />} />
         <Route path="/libraries" element={<LibrariesPage />} />
+        <Route path="/virtual-disks" element={<VirtualDisksPage />} />
         <Route path="/encryption" element={<EncryptionPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/watch/:id" element={<WatchPage />} />
