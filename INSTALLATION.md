@@ -131,7 +131,7 @@ background with `nohup`, and prints the PID file and log path.
 |---|---|---|
 | `AMO_VAULT_DATA_DIR` | `/var/lib/amo-vault/data` | database + key material |
 | `AMO_VAULT_STORAGE_DIR` | `/var/lib/amo-vault/storage` | initial blob root (relocatable from the UI) |
-| `AMO_VAULT_WEB_DIR` | `/opt/amo-vault/web/dist` | built frontend; API-only if unset |
+| `AMO_VAULT_WEB_DIR` | `/opt/amo-vault/web/dist` | optional frontend override; the UI is embedded in the binary, so unset still serves it |
 | `AMO_VAULT_BIND` | `127.0.0.1:8090` | listen address |
 | `AMO_VAULT_COOKIE_SECURE` | `false` | set `true` when served over HTTPS |
 | `AMO_VAULT_FFMPEG` / `AMO_VAULT_FFPROBE` | unset | explicit tool paths |
