@@ -161,7 +161,13 @@ binary) and a gated release pipeline.
 - [x] Release smoke test proves the **embedded** SPA (no `AMO_VAULT_WEB_DIR`): health,
       `/`, hashed asset + content type, `/settings` fallback, JSON 404 for unknown API
 - [x] Native `cargo build --release --locked` on aarch64 Ubuntu 24.04 (glibc 2.39)
-- [ ] GitHub Actions run of the new workflow (executes after this tag is pushed)
+- [x] GitHub Actions run of the new workflow: `test` job green (fmt, clippy, 75 Rust
+      tests, frontend typecheck/lint/43 tests/build); `build` job green, including the
+      `qemu-user` smoke test proving the **embedded** SPA (`/`, hashed asset with content
+      type, `/settings` fallback, JSON 404 for unknown API)
+- [x] `v1.0.0` tag published; release assets built by CI, downloaded again and verified:
+      `sha256sum -c` OK, extracted binary reports `amo-vault 1.0.0`, serves `/api/health`,
+      the embedded SPA and an API 404
 - [ ] Raspberry Pi 4 hardware run (unavailable in this environment)
 
 ## Known Limitations (honest)
