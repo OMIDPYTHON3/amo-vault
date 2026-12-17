@@ -260,29 +260,27 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Build the production application: API router plus optional built SPA served
-/// from `AMO_VAULT_WEB_DIR` with client-side route fallback to `index.html`.
+/// Build the production application: API router plus the built SPA. The SPA
+/// comes from `AMO_VAULT_WEB_DIR` when configured, otherwise from the assets
+/// embedded at compile time (`web/dist` via `build.rs`), with client-side
+/// route fallback to `index.html`.
 pub fn build_app(state: Arc<AppState>) -> Router {
     let api = build_router(Arc::clone(&state));
-    if let Some(web_dir) = state.config.web_dir.clone() {
+    let with_spa = if let Some(web_dir) = state.config.web_dir.clone() {
         let index = web_dir.join("index.html");
         let spa = ServeDir::new(&web_dir).fallback(ServeFile::new(index));
+        Router::new().merge(api).fallback_service(spa)
+    } else if crate::webassets::has_embedded_web() {
         Router::new()
             .merge(api)
-            .fallback_service(spa)
-            .layer(middleware::from_fn_with_state(
-                Arc::clone(&state),
-                security_headers,
-            ))
+            .merge(crate::webassets::embedded_router(Arc::clone(&state)))
     } else {
-        Router::new()
-            .merge(api)
-            .fallback(api_not_found)
-            .layer(middleware::from_fn_with_state(
-                Arc::clone(&state),
-                security_headers,
-            ))
-    }
+        Router::new().merge(api).fallback(api_not_found)
+    };
+    with_spa.layer(middleware::from_fn_with_state(
+        Arc::clone(&state),
+        security_headers,
+    ))
 }
 
 async fn api_not_found() -> AppError {

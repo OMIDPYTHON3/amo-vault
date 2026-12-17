@@ -50,11 +50,12 @@ Every `v*` tag is built by GitHub Actions on an aarch64 cross toolchain and
 published as a release asset. The archive mirrors the repository layout and
 contains `install.sh` at its root, so installing is a single command.
 
-The repository is private, so a bare `curl` cannot read the release. Either
-download the asset from the release page in a browser, or use the GitHub CLI:
+The repository is public, so no token is needed:
 
 ```bash
-gh release download v0.2.1 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
+REPO=OMIDPYTHON3/amo-vault
+curl -fLO "https://github.com/$REPO/releases/latest/download/amo-vault-1.0.0-aarch64-unknown-linux-gnu.tar.gz"
+curl -fLO "https://github.com/$REPO/releases/latest/download/amo-vault-1.0.0-aarch64-unknown-linux-gnu.tar.gz.sha256"
 sha256sum -c amo-vault-*-aarch64-unknown-linux-gnu.tar.gz.sha256
 
 tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
@@ -62,17 +63,10 @@ cd amo-vault-*-aarch64-unknown-linux-gnu
 sudo ./install.sh --library /srv/media
 ```
 
-Without `gh`, the same download through the API:
+Or with the GitHub CLI:
 
 ```bash
-REPO=OMIDPYTHON3/amo-vault
-TAG=v0.2.0
-export GITHUB_TOKEN=...            # token with read access to the repo
-ASSET_ID=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-  "https://api.github.com/repos/$REPO/releases/tags/$TAG" \
-  | python3 -c "import json,sys;d=json.load(sys.stdin);print(next(a['id'] for a in d['assets'] if a['name'].endswith('.tar.gz')))")
-curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/octet-stream" \
-  -o amo-vault.tar.gz "https://api.github.com/repos/$REPO/releases/assets/$ASSET_ID"
+gh release download --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
 ```
 
 The bundle contains `install.sh`, `target/release/amo-vault`, `web/dist/`,
@@ -94,7 +88,7 @@ the frontend, cross-compiles the server for `aarch64-unknown-linux-gnu`, boots
 the resulting binary under `qemu-user` and checks `/api/health` plus the SPA
 before publishing, so a release is never uploaded without having run.
 
-To publish manually: `git tag v0.2.0 && git push origin v0.2.0`, or run the
+To publish manually: `git tag v1.0.0 && git push origin v1.0.0`, or run the
 workflow from the Actions tab and pass a tag.
 
 ## 3. Install the service

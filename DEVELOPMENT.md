@@ -4,7 +4,7 @@
 
 | Tool | Version | Notes |
 |---|---|---|
-| Rust | 1.80+ (edition 2021) | `rustup` or distro package |
+| Rust | 1.85+ (edition 2021) | `rustup` or distro package |
 | Node.js | 20+ | build/test for the frontend |
 | libsodium | system package, or vendored | `libsodium23` runtime, `libsodium-dev` headers |
 | FFmpeg/FFprobe | optional | probe, thumbnails, subtitles, transcode |
@@ -20,6 +20,8 @@ export LD_LIBRARY_PATH="$PWD/.tools/sysroot/usr/lib/$(uname -m)-linux-gnu:$LD_LI
 ```
 src/
   main.rs            startup, maintenance tasks, graceful shutdown
+  build.rs           (repo root) embeds web/dist into the binary
+  webassets.rs       embedded SPA: lookup, content types, SPA fallback, traversal guard
   state.rs           AppState: pool, vault, storage, limits, key lock
   config.rs          environment configuration
   crypto/            libsodium wrappers, Argon2id KDF, AEAD, keys, random

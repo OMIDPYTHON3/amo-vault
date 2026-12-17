@@ -99,6 +99,10 @@ pub struct SettingsResponse {
     pub theme: String,
 }
 
+// `f_blocks`/`f_bavail` are `c_ulong`: already `u64` on 64-bit targets (so the
+// casts look redundant to clippy there) but `u32` on 32-bit targets, where they
+// are required. Keeping the casts makes the code correct on both.
+#[allow(clippy::unnecessary_cast)]
 fn filesystem_stats(path: &std::path::Path) -> (u64, u64) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {

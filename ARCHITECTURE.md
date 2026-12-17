@@ -18,7 +18,10 @@ One `amo-vault` process (`src/main.rs`) started by systemd or manually:
    accepting requests).
 5. Starts an Axum/Tokio HTTP server bound to the configured address. The vault starts
    **locked**: the master key exists only after a successful password/recovery unlock.
-6. Serves the REST API under `/api/*` and the built static frontend for all other routes.
+6. Serves the REST API under `/api/*` and the frontend for all other routes. The built
+   `web/dist` is embedded into the executable at compile time by `build.rs` and served by
+   `src/webassets.rs` (SPA fallback, hashed-asset caching, traversal rejection); setting
+   `AMO_VAULT_WEB_DIR` overrides it with a directory on disk.
 
 Heavy operations use bounded blocking/spawned tasks and cancellation-safe streams:
 Argon2id runs in `spawn_blocking`; file I/O and FFmpeg jobs run off the async reactor;
@@ -51,6 +54,7 @@ src/
     manager.rs       blob path mapping, staging, atomic finalize, deletion, reconciliation
     source.rs        MediaSource: uniform plaintext read over encrypted or plain files
   stream.rs          HTTP Range parsing and bounded plaintext response streams
+  webassets.rs       embedded frontend assets, SPA fallback, traversal-safe lookup
   library.rs         file/folder rows, encrypted names, listings, playback state
   libraries.rs       external libraries: CRUD, read-only scanner, scan progress, DTOs
   libraryfs.rs       path safety, filesystem capability + free-space checks, fsync helpers
@@ -73,6 +77,7 @@ src/
 migrations/        SQLx SQL migrations (embedded, run at startup)
 tests/             integration tests against real crypto/storage/API stacks
 web/               Vite + React + TypeScript + Tailwind frontend
+build.rs           embeds web/dist into the binary for a self-contained release
 deploy/            systemd unit, env template, install/uninstall/backup/restore scripts
 ```
 

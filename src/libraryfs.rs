@@ -284,6 +284,9 @@ pub fn join_child(dir: &Path, name: &str) -> Result<PathBuf, AppError> {
     }
 }
 
+// See `api::settings::filesystem_stats`: the casts are no-ops on 64-bit but are
+// needed for 32-bit targets where `c_ulong` is 32 bits.
+#[allow(clippy::unnecessary_cast)]
 pub fn statvfs_for(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;

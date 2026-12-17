@@ -28,3 +28,4 @@ pub mod upload_staging;
 pub mod util;
 pub mod vault;
 pub mod virtual_disks;
+pub mod webassets;

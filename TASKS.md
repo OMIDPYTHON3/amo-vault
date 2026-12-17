@@ -3,23 +3,25 @@
 Status legend: `[x]` completed and verified by an executed check, `[~]` implemented but
 verification is partial, `[ ]` not done.
 
-Last verification run: 2026-12-16, Ubuntu 24.04 aarch64 (7 vCPU), native ARM64 — **not**
-Raspberry Pi 4 hardware. Version 0.2.0 adds the one-command installer and
-non-interactive provisioning.
+Last verification run: 2026-12-17, Ubuntu 24.04 aarch64 (4 vCPU), native ARM64 — **not**
+Raspberry Pi 4 hardware. Version 1.0.0 adds the embedded frontend (single self-contained
+binary) and a gated release pipeline.
 
 ## Verification summary (all executed)
 
 | Command | Result |
 |---|---|
 | `cargo fmt --all -- --check` | clean |
-| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace -- --test-threads=1` | 19 lib + 6 API + 13 in-place = **38 passed** |
-| `cargo build --release` | success |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean (Rust 1.91.0) |
+| `cargo test --workspace -- --test-threads=1` | 30 lib + 6 API + 13 in-place + 26 virtual disk = **75 passed** |
+| `cargo build --release --locked --bins` | success (aarch64, native host): `amo-vault` 7.7 MB, helper 453 KB |
+| Release bundle packaging (same steps as CI) | `amo-vault-1.0.0-aarch64-unknown-linux-gnu.tar.gz` 4.0 MB, `sha256sum -c` OK, extracted binary runs `--version` → `amo-vault 1.0.0` |
 | `npx tsc --noEmit` | clean (strict, `noUncheckedIndexedAccess`) |
 | `npx eslint . --ext .ts,.tsx --max-warnings 0` | clean |
-| `npm test` (Vitest) | **43 passed** |
-| `npm run build` | success (CSS 81.38 kB, JS 1,059.60 kB) |
-| Live instance on `0.0.0.0:8080` | health, SPA, scan, encrypt, decrypt, range stream, verify all checked |
+| `npx vitest run` | **43 passed** |
+| `npm run build` | success (CSS 81.64 kB, JS 1,077.21 kB) |
+| Embedded SPA served without `AMO_VAULT_WEB_DIR` | `/`, hashed JS asset (correct content type), `/settings` deep route, JSON 404 for unknown `/api/*`, encoded traversal falls back to the shell |
+| Live instance on `0.0.0.0:8080` (v0.2.0 run) | health, SPA, scan, encrypt, decrypt, range stream, verify all checked |
 | FFmpeg paths (real binaries) | probe, poster, preview frame, subtitle→VTT, transcode all executed |
 | `install.sh` end-to-end | extracted bundle → install → systemd-less start → login with the printed password → files listed → SPA served → re-run keeps password and data → uninstall/reinstall |
 
@@ -139,6 +141,29 @@ non-interactive provisioning.
 - [ ] Multi-disk mount and restart/recovery with real mounts on Pi hardware
 - [ ] Permission-isolation test as the real `amo-vault` service user on Pi hardware
 
+## Phase 9 — v1.0.0 Release Finalization
+
+- [x] Frontend embedded into the binary at compile time (`build.rs` + `src/webassets.rs`);
+      `AMO_VAULT_WEB_DIR` still overrides it, tests can still serve a temp directory, and
+      API-only builds compile with an empty asset table
+- [x] Embedded asset serving: content-type map, immutable caching for hashed `assets/*`,
+      `GET`/`HEAD` only (`405` otherwise), SPA fallback to `index.html`, JSON `404` for
+      unknown `/api/*`, traversal/backslash/NUL rejection
+- [x] Unit tests for path normalization and content types (`webassets`)
+- [x] Version bumped to `1.0.0` (Cargo, lockfile, `web/package.json`, `package-lock.json`)
+- [x] Declared MSRV corrected to Rust 1.85 (committed lockfile needs edition-2024 cargo)
+- [x] Clippy `-D warnings` clean on Rust 1.91 (`statvfs` cast annotations for 32-bit)
+- [x] Docs corrected: repository is public, downloads need no token, versions/tags updated
+- [x] `RELEASE_NOTES.md` added and used verbatim as the GitHub Release body
+- [x] Release workflow: new native `test` job (fmt, clippy, full Rust tests, frontend
+      typecheck/lint/tests/build) gates `build`; `release` only runs on tag push or when
+      `publish` is true
+- [x] Release smoke test proves the **embedded** SPA (no `AMO_VAULT_WEB_DIR`): health,
+      `/`, hashed asset + content type, `/settings` fallback, JSON 404 for unknown API
+- [x] Native `cargo build --release --locked` on aarch64 Ubuntu 24.04 (glibc 2.39)
+- [ ] GitHub Actions run of the new workflow (executes after this tag is pushed)
+- [ ] Raspberry Pi 4 hardware run (unavailable in this environment)
+
 ## Known Limitations (honest)
 
 - **FFmpeg must be installed by you.** The media paths (probe, thumbnails, previews,
@@ -162,11 +187,10 @@ non-interactive provisioning.
   remnants cannot be guaranteed gone.
 - **Single-writer assumption.** One server process per data directory. There is no
   distributed locking across machines.
-- **The release is private, so the one-line `curl | bash` does not work from an
-  unauthenticated shell.** The installer downloads the bundle itself when run outside a
-  checkout (via the GitHub API, honouring `GITHUB_TOKEN`/`GH_TOKEN` or a `gh` login), and
-  the bundle ships `install.sh` so the normal path is extract + `sudo ./install.sh`.
-  Making the repository public would enable a true single-line install.
+- **The release is public, so a single-line `curl | bash` is possible.** The installer
+  still downloads the bundle itself when run outside a checkout (via the GitHub API,
+  honouring `GITHUB_TOKEN`/`GH_TOKEN` for rate limits or forks), and the bundle ships
+  `install.sh`, so the normal path is extract + `sudo ./install.sh`.
 - **Virtual disk mount/unmount needs real hardware to confirm.** The sandbox has no
   `CAP_SYS_ADMIN` and no loop devices, so image creation, ext4 formatting, resizing and
   validation are tested for real, but attach + mount + the systemd helper are verified by

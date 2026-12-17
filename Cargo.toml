@@ -1,8 +1,8 @@
 [package]
 name = "amo-vault"
-version = "0.2.1"
+version = "1.0.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 description = "Self-hosted encrypted media management and streaming platform"
 license = "AGPL-3.0-or-later"
 default-run = "amo-vault"
@@ -50,3 +50,7 @@ panic = "abort"
 [profile.dev]
 # Keep incremental dev builds lean on low-memory ARM64 machines.
 debug = 1
+
+[package.metadata]
+# The built frontend under web/dist is embedded into the release binary by
+# build.rs when it exists; AMO_VAULT_WEB_DIR still overrides it at runtime.

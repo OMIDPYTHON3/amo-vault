@@ -10,6 +10,11 @@ on:
         description: "Release tag to publish (defaults to v<Cargo version>)"
         required: false
         type: string
+      publish:
+        description: "Publish a GitHub release (uncheck to build and test only)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -17,10 +22,73 @@ permissions:
 env:
   TARGET: aarch64-unknown-linux-gnu
   CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.91.0"
 
 jobs:
+  # Fast gates on the native runner: formatting, lints, the Rust test suite and
+  # the frontend typecheck/lint/tests/build. The release build only starts when
+  # these pass.
+  test:
+    name: Format, lint and test (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: native-tests
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Rust lints (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Rust tests
+        # One thread: the functional suites create loopback-style images and
+        # assert on shared temp state.
+        run: cargo test --workspace --locked -- --test-threads=1
+
+      - name: Frontend install
+        working-directory: web
+        run: npm ci
+
+      - name: Frontend typecheck
+        working-directory: web
+        run: npx tsc --noEmit
+
+      - name: Frontend lint
+        working-directory: web
+        run: npx eslint . --ext .ts,.tsx --max-warnings 0
+
+      - name: Frontend unit tests
+        working-directory: web
+        run: npx vitest run
+
+      - name: Frontend production build
+        working-directory: web
+        run: |
+          npm run build
+          test -f dist/index.html
+
   build:
     name: Build aarch64 binary and bundle
+    needs: test
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -36,8 +104,9 @@ jobs:
           aarch64-linux-gnu-gcc --version | head -1
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-unknown-linux-gnu
 
       - name: Cache cargo
@@ -82,14 +151,16 @@ jobs:
           $QEMU "$BIN" --help > /tmp/help.txt
           grep -q "AMO_VAULT_DATA_DIR" /tmp/help.txt
 
-          # Actually boot the server and hit the health endpoint. This proves the
-          # released artifact starts, opens SQLite, runs migrations and serves HTTP,
-          # not merely that it links.
+          # Boot the server and hit the health endpoint. This proves the released
+          # artifact starts, opens SQLite, runs migrations and serves HTTP, not
+          # merely that it links.
           WORK="$(mktemp -d)"
           export AMO_VAULT_DATA_DIR="$WORK/data"
           export AMO_VAULT_STORAGE_DIR="$WORK/storage"
           export AMO_VAULT_BIND=127.0.0.1:18090
-          export AMO_VAULT_WEB_DIR="$PWD/web/dist"
+          # Deliberately do NOT set AMO_VAULT_WEB_DIR: the release binary must
+          # serve the frontend it embedded at compile time.
+          unset AMO_VAULT_WEB_DIR || true
           export RUST_LOG=info
           $QEMU "$BIN" > "$WORK/server.log" 2>&1 &
           SRV=$!
@@ -111,12 +182,26 @@ jobs:
           assert d["initialized"] is False, d
           print("health OK under qemu:", d)
           PY
-          # The embedded frontend must be served by the same binary.
-          curl -fsS -m 5 http://127.0.0.1:18090/ | head -3
-          curl -fsS -m 5 -o /dev/null -w "SPA deep route -> %{http_code}\n" http://127.0.0.1:18090/settings
+
+          # Embedded SPA: index at /, a hashed asset with the right content type,
+          # and client-side route fallback.
+          curl -fsS -m 5 -D "$WORK/index.hdr" http://127.0.0.1:18090/ -o "$WORK/index.html"
+          grep -qi '^content-type: text/html' "$WORK/index.hdr"
+          grep -q '<div id="root"' "$WORK/index.html"
+          ASSET="$(grep -o '/assets/[^"]*\.js' "$WORK/index.html" | head -1)"
+          test -n "$ASSET"
+          curl -fsS -m 5 -D "$WORK/asset.hdr" -o "$WORK/asset.js" "http://127.0.0.1:18090$ASSET"
+          grep -qi '^content-type: text/javascript' "$WORK/asset.hdr"
+          test -s "$WORK/asset.js"
+          curl -fsS -m 5 -o "$WORK/deep.html" http://127.0.0.1:18090/settings
+          grep -q '<div id="root"' "$WORK/deep.html"
+          # Unknown API routes stay JSON 404 instead of returning the SPA shell.
+          code=$(curl -s -m 5 -o "$WORK/api404.json" -w '%{http_code}' http://127.0.0.1:18090/api/does-not-exist)
+          test "$code" = 404
+          grep -q '"code":"not_found"' "$WORK/api404.json"
           kill $SRV 2>/dev/null || true
           wait $SRV 2>/dev/null || true
-          echo "aarch64 binary booted, migrated and served HTTP under qemu-user"
+          echo "aarch64 binary booted, migrated, served the embedded SPA and API under qemu-user"
 
       - name: Determine version
         id: version
@@ -141,7 +226,7 @@ jobs:
           install -m 0755 install.sh "dist-out/$BUNDLE/install.sh"
           cp -a README.md INSTALLATION.md BACKUP_RESTORE.md SECURITY.md \
                 ARCHITECTURE.md ENCRYPTION_FORMAT.md API.md DEVELOPMENT.md \
-                TASKS.md "dist-out/$BUNDLE/"
+                TASKS.md RELEASE_NOTES.md "dist-out/$BUNDLE/"
           printf 'amo-vault %s\nbuilt for %s\nbuilt from commit %s\n' \
             "${{ steps.version.outputs.version }}" "$TARGET" "$GITHUB_SHA" \
             > "dist-out/$BUNDLE/VERSION"
@@ -162,6 +247,7 @@ jobs:
   release:
     name: Publish GitHub release
     needs: build
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -194,23 +280,35 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.tag.outputs.tag }}"
+          if [ -f RELEASE_NOTES.md ]; then
+            NOTES="$(cat RELEASE_NOTES.md)"
+          else
           NOTES="$(cat <<'EOF'
-          Self-hosted encrypted media platform for Linux on ARM64 (aarch64).
+          Self-hosted, encrypted media vault for Linux on ARM64 (aarch64).
+
+          One native Rust binary: the server, the storage engine and the built
+          web UI. No Node.js, no Docker, no external web server at runtime.
 
           ## What is in this bundle
 
           ```
           amo-vault-<version>-aarch64-unknown-linux-gnu/
-            install.sh                 one-command installer
-            target/release/amo-vault   statically linked Rust server
-            web/dist/                  built frontend, served by the same binary
-            deploy/                    systemd unit + uninstall/backup/restore
-            *.md                       documentation
+            install.sh                   one-command installer
+            target/release/amo-vault     native aarch64 server with the web UI embedded
+            target/release/amo-vault-disk-helper  narrowly scoped privileged helper
+            web/dist/                    built frontend (also embedded in the binary)
+            deploy/                      systemd units, backup/restore/uninstall
+            *.md                         documentation
+            VERSION                      exact commit this bundle was built from
           ```
 
-          ## Install
+          ## Requirements
 
-          One command, no configuration:
+          - Raspberry Pi 4 / any aarch64 Ubuntu 24.04 (or compatible) host
+          - glibc; libsodium and SQLite are linked in, so no runtime packages
+          - optional: `ffmpeg` for thumbnails, previews, subtitles, transcoding
+
+          ## Install
 
           ```bash
           tar -xzf amo-vault-*-aarch64-unknown-linux-gnu.tar.gz
@@ -218,17 +316,16 @@ jobs:
           sudo ./install.sh --library /path/to/your/media
           ```
 
-          The installer downloads nothing when it runs from this bundle. It
-          installs a hardened systemd service, creates the vault with a generated
-          password, indexes your media folder, starts the server and prints the
-          address and password. Re-running it upgrades in place and never resets
-          the password or touches your media.
+          The installer downloads nothing when run from this bundle. It installs a
+          hardened systemd service, creates the vault with a generated password,
+          indexes your media folder, starts the server and prints the address and
+          password. Re-running it upgrades in place and never resets the password
+          or touches your media.
 
-          FFmpeg is optional but recommended for thumbnails, previews, subtitles
-          and transcoding:
+          Optional extras:
 
           ```bash
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg          # thumbnails, previews, transcoding
           ```
 
           ## Verify
@@ -237,17 +334,43 @@ jobs:
           sha256sum -c amo-vault-*-aarch64-unknown-linux-gnu.tar.gz.sha256
           ```
 
-          Built from source by GitHub Actions; see `TASKS.md` in the archive for
-          exactly which checks were executed.
+          ## What was verified for this build
+
+          GitHub Actions runs, on every tag:
+
+          - `cargo fmt --check` and `cargo clippy -- -D warnings`
+          - the full Rust test suite (API, in-place encryption, virtual disks)
+          - frontend typecheck, lint, unit tests and production build
+          - a cross-compiled aarch64 binary booted under `qemu-user`, checking
+            `/api/health`, the embedded SPA, a hashed asset and SPA deep routes
+
+          Limitations that are *not* covered by CI are listed honestly in
+          `TASKS.md`: real loop-mount behaviour, Raspberry Pi 4 performance, and
+          anything that needs `CAP_SYS_ADMIN`, are verified by review and unit
+          tests only in this environment.
           EOF
           )"
+          fi
+          # Append the concrete asset names so the notes always match what was
+          # uploaded, even when RELEASE_NOTES.md is written ahead of the build.
+          {
+            printf '%s\n\n' "$NOTES"
+            printf '## Assets\n\n```\n'
+            for f in dist-out/*.tar.gz dist-out/*.sha256; do
+              printf '%s\n' "$(basename "$f")"
+            done
+            printf '```\n\n'
+            printf 'Built from commit `%s` by GitHub Actions.\n' "$GITHUB_SHA"
+          } > "$RUNNER_TEMP/release-notes.md"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "release $TAG exists, uploading assets with --clobber"
+            gh release edit "$TAG" --notes-file "$NOTES_FILE"
             gh release upload "$TAG" dist-out/*.tar.gz dist-out/*.sha256 --clobber
           else
             gh release create "$TAG" dist-out/*.tar.gz dist-out/*.sha256 \
               --title "amo-vault $TAG" \
-              --notes "$NOTES" \
+              --notes-file "$NOTES_FILE" \
               --target "$GITHUB_SHA"
           fi
           gh release view "$TAG" --json tagName,name,url,assets \

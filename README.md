@@ -25,7 +25,7 @@ Everything runs locally. There is no account, no telemetry, no outbound network 
 | OS | Linux (tested on Ubuntu 24.04, aarch64 and x86_64) |
 | Runtime deps | glibc only — libsodium and SQLite are linked statically in release builds |
 | Optional | `ffmpeg` + `ffprobe` for thumbnails, previews, subtitle extraction, transcoding |
-| Build deps | Rust 1.80+, Node.js 20+ (frontend only) |
+| Build deps | Rust 1.85+, Node.js 20+ (frontend only) |
 
 ## Install (ARM64, one command)
 
@@ -65,13 +65,13 @@ previews, subtitle extraction and transcoding are enabled automatically:
 sudo apt-get install -y ffmpeg && sudo systemctl restart amo-vault
 ```
 
-> The repository is private, so the release assets are not downloadable with a plain
-> `curl` from an unauthenticated shell. Get the bundle from the release page in a
-> browser, or download it through the API:
->
-> ```bash
-> gh release download v0.2.1 --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
-> ```
+The repository is public, so the bundle can be fetched with `curl` or `gh`:
+
+```bash
+gh release download --repo OMIDPYTHON3/amo-vault --pattern '*aarch64*'
+# or
+curl -fLO https://github.com/OMIDPYTHON3/amo-vault/releases/latest/download/amo-vault-1.0.0-aarch64-unknown-linux-gnu.tar.gz
+```
 
 See [INSTALLATION.md](INSTALLATION.md) for source builds, custom paths, reverse proxy
 and TLS.
@@ -82,15 +82,19 @@ and TLS.
 # 1. Backend
 cargo build --release
 
-# 2. Frontend
+# 2. Frontend (optional: it is embedded into the binary when present)
 cd web && npm install && npm run build && cd ..
 
 # 3. Run it
 export AMO_VAULT_DATA_DIR="$PWD/data"
-export AMO_VAULT_WEB_DIR="$PWD/web/dist"
 export AMO_VAULT_BIND=127.0.0.1:8090
 ./target/release/amo-vault
 ```
+
+The frontend is compiled into the executable by `build.rs` when `web/dist/index.html`
+exists, so the release binary serves the UI on its own. Set `AMO_VAULT_WEB_DIR` to
+override it with a directory on disk (useful for frontend-only updates), or build with
+`AMO_EMBED_WEB=0` for an API-only binary.
 
 Open <http://127.0.0.1:8090>, create a password, and **save the recovery key** it shows
 you once. Then add a library (Settings → Libraries, or the Libraries page) and press
